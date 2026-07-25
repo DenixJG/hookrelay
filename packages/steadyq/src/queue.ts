@@ -9,8 +9,15 @@ import {
   type NackOptions,
   type NackOutcome,
 } from './complete.js';
-import { enqueue, type EnqueueContext } from './enqueue.js';
+import {
+  enqueue,
+  enqueueBatch,
+  type BatchItem,
+  type BatchResult,
+  type EnqueueContext,
+} from './enqueue.js';
 import { extendLease, type LeaseContext } from './lease.js';
+import { stats, type QueueStats, type StatsContext } from './stats.js';
 import type { EnqueueOptions, EnqueueResult, Job, QueueOptions } from './types.js';
 
 export interface Queue {
@@ -20,13 +27,15 @@ export interface Queue {
   nack(job: Job, opts: NackOptions): Promise<NackOutcome>;
   fail(job: Job, opts?: FailOptions): Promise<boolean>;
   extendLease(job: Job, ms: number): Promise<Job | null>;
+  enqueueBatch(queue: string, items: readonly BatchItem[]): Promise<BatchResult>;
+  stats(queue: string): Promise<QueueStats>;
 }
 
 export function createQueue(opts: QueueOptions): Queue {
   const schema = opts.schema ?? 'public';
   assertSchemaName(schema);
 
-  const ctx: EnqueueContext & ClaimContext & LeaseContext = {
+  const ctx: EnqueueContext & ClaimContext & LeaseContext & StatsContext = {
     pool: opts.pool,
     schema,
     now: opts.now ?? ((): Date => new Date()),
@@ -44,5 +53,7 @@ export function createQueue(opts: QueueOptions): Queue {
     nack: (job, nackOpts) => nack(completeCtx, job, nackOpts),
     fail: (job, failOpts) => fail(completeCtx, job, failOpts),
     extendLease: (job, ms) => extendLease(ctx, job, ms),
+    enqueueBatch: (queue, items) => enqueueBatch(ctx, queue, items),
+    stats: (queue) => stats(ctx, queue),
   };
 }
