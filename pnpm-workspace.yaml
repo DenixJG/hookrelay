@@ -1,0 +1,22 @@
+packages:
+  - 'packages/*'
+  - 'apps/*'
+  - 'bench'
+
+# --- Supply chain security posture ---
+
+# No dependency runs lifecycle scripts (postinstall and friends) unless listed
+# here explicitly. That is the usual vector for compromised-package attacks.
+onlyBuiltDependencies: []
+
+# Quarantine: ignore versions published less than 3 days ago (4320 min).
+# Most malicious publishes are detected and pulled within hours.
+minimumReleaseAge: 4320
+
+# These come in through testcontainers and none of them is needed: ssh2 falls
+# back to pure JS without cpu-features, and we talk to the local Docker socket
+# rather than over SSH. Denying them keeps the no-build-scripts posture intact.
+allowBuilds:
+  cpu-features: false
+  protobufjs: false
+  ssh2: false

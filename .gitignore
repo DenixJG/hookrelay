@@ -1,0 +1,21 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Working notes and implementation plans. Useful while building, not part of
+# what the repository is meant to show.
+.plans/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Benchmark output (summaries are published under docs/, raw data is not)
+bench/results/
+
+# OS and editors
+.DS_Store
+*.log
+.idea/
