@@ -10,6 +10,7 @@ import {
   type NackOutcome,
 } from './complete.js';
 import { enqueue, type EnqueueContext } from './enqueue.js';
+import { extendLease, type LeaseContext } from './lease.js';
 import type { EnqueueOptions, EnqueueResult, Job, QueueOptions } from './types.js';
 
 export interface Queue {
@@ -18,13 +19,14 @@ export interface Queue {
   ack(job: Job): Promise<boolean>;
   nack(job: Job, opts: NackOptions): Promise<NackOutcome>;
   fail(job: Job, opts?: FailOptions): Promise<boolean>;
+  extendLease(job: Job, ms: number): Promise<Job | null>;
 }
 
 export function createQueue(opts: QueueOptions): Queue {
   const schema = opts.schema ?? 'public';
   assertSchemaName(schema);
 
-  const ctx: EnqueueContext & ClaimContext = {
+  const ctx: EnqueueContext & ClaimContext & LeaseContext = {
     pool: opts.pool,
     schema,
     now: opts.now ?? ((): Date => new Date()),
@@ -41,5 +43,6 @@ export function createQueue(opts: QueueOptions): Queue {
     ack: (job) => ack(completeCtx, job),
     nack: (job, nackOpts) => nack(completeCtx, job, nackOpts),
     fail: (job, failOpts) => fail(completeCtx, job, failOpts),
+    extendLease: (job, ms) => extendLease(ctx, job, ms),
   };
 }
