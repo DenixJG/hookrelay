@@ -1,6 +1,14 @@
 import { assertSchemaName } from './identifiers.js';
 import { claim, type ClaimContext, type ClaimOptions } from './claim.js';
-import { ack, type CompleteContext } from './complete.js';
+import {
+  ack,
+  fail,
+  nack,
+  type CompleteContext,
+  type FailOptions,
+  type NackOptions,
+  type NackOutcome,
+} from './complete.js';
 import { enqueue, type EnqueueContext } from './enqueue.js';
 import type { EnqueueOptions, EnqueueResult, Job, QueueOptions } from './types.js';
 
@@ -8,6 +16,8 @@ export interface Queue {
   enqueue(queue: string, payload: unknown, opts?: EnqueueOptions): Promise<EnqueueResult>;
   claim(queue: string, opts: ClaimOptions): Promise<Job[]>;
   ack(job: Job): Promise<boolean>;
+  nack(job: Job, opts: NackOptions): Promise<NackOutcome>;
+  fail(job: Job, opts?: FailOptions): Promise<boolean>;
 }
 
 export function createQueue(opts: QueueOptions): Queue {
@@ -29,5 +39,7 @@ export function createQueue(opts: QueueOptions): Queue {
     enqueue: (queue, payload, enqueueOpts) => enqueue(ctx, queue, payload, enqueueOpts),
     claim: (queue, claimOpts) => claim(ctx, queue, claimOpts),
     ack: (job) => ack(completeCtx, job),
+    nack: (job, nackOpts) => nack(completeCtx, job, nackOpts),
+    fail: (job, failOpts) => fail(completeCtx, job, failOpts),
   };
 }

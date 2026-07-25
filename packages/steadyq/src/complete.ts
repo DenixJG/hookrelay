@@ -72,3 +72,64 @@ export async function ack(ctx: CompleteContext, job: Job): Promise<boolean> {
   });
   return true;
 }
+
+export type NackOutcome = 'retried' | 'failed' | 'lease-lost';
+
+export interface NackOptions {
+  retryAt: Date;
+  error?: string | undefined;
+}
+
+export interface FailOptions {
+  reason?: string | undefined;
+}
+
+/**
+ * Either reschedules the job or retires it when the attempts are used up. The
+ * attempt counter was already incremented at claim time, so the comparison here
+ * is against the value the worker is holding.
+ */
+export async function nack(
+  ctx: CompleteContext,
+  job: Job,
+  opts: NackOptions,
+): Promise<NackOutcome> {
+  if (job.attempt >= job.maxAttempts) {
+    const retired = await fail(ctx, job, { reason: opts.error });
+    return retired ? 'failed' : 'lease-lost';
+  }
+
+  const updated = await ctx.pool.query(
+    `UPDATE ${ctx.schema}.steadyq_jobs SET
+         available_at = $1,
+         leased_by    = NULL,
+         leased_at    = NULL
+      WHERE id = $2 AND available_at = $3 AND leased_by = $4`,
+    [opts.retryAt, job.id, job.availableAt, job.leasedBy],
+  );
+  return updated.rowCount === 0 ? 'lease-lost' : 'retried';
+}
+
+/** Retires the job now, whatever the attempt count says. */
+export async function fail(
+  ctx: CompleteContext,
+  job: Job,
+  opts: FailOptions = {},
+): Promise<boolean> {
+  const deleted = await ctx.pool.query(
+    `DELETE FROM ${ctx.schema}.steadyq_jobs
+      WHERE id = $1 AND available_at = $2 AND leased_by = $3`,
+    [job.id, job.availableAt, job.leasedBy],
+  );
+  if (deleted.rowCount === 0) {
+    return false;
+  }
+
+  await writeHistory(ctx, {
+    job,
+    outcome: 'failed',
+    finishedAt: ctx.now(),
+    lastError: opts.reason ?? null,
+  });
+  return true;
+}
