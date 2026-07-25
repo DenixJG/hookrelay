@@ -85,4 +85,12 @@ describe('history partitions', () => {
     );
     expect(dropped).toEqual([]);
   });
+
+  it('refuses a schema name that is not a plain identifier', async () => {
+    // Both of these are exported, so the schema reaches them from outside and
+    // lands in an identifier position where no parameter is possible.
+    const evil = 'public; drop table steadyq_jobs';
+    await expect(ensureHistoryPartition(db.pool, evil, new Date())).rejects.toThrow(/schema name/i);
+    await expect(dropHistoryBefore(db.pool, evil, new Date())).rejects.toThrow(/schema name/i);
+  });
 });

@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { assertSchemaName } from './identifiers.js';
 
 const PARTITION_SUFFIX = /^steadyq_history_(\d{4})_(\d{2})_(\d{2})$/;
 
@@ -23,6 +24,9 @@ export async function ensureHistoryPartition(
   schema: string,
   date: Date,
 ): Promise<void> {
+  // Exported, so the schema arrives from outside the library and gets the same
+  // check the rest of the code path already applies.
+  assertSchemaName(schema);
   const from = startOfUtcDay(date);
   const to = new Date(from.getTime() + 24 * 60 * 60 * 1000);
   const name = partitionNameFor(from);
@@ -45,6 +49,7 @@ export async function dropHistoryBefore(
   schema: string,
   cutoff: Date,
 ): Promise<string[]> {
+  assertSchemaName(schema);
   const children = await pool.query<{ table_name: string }>(
     `SELECT c.relname AS table_name
        FROM pg_inherits i
