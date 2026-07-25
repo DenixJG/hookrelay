@@ -1,0 +1,36 @@
+{
+  "name": "steadyq",
+  "version": "0.0.0",
+  "description": "Durable job queue on PostgreSQL with a bounded hot table",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "pg": ">=8.11"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^12.0.4",
+    "@types/pg": "^8.20.0",
+    "pg": "^8.22.0",
+    "testcontainers": "^12.0.4",
+    "vitest": "^4.1.10"
+  }
+}
