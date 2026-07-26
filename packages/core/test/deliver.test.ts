@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertDeliverableUrl, InvalidTargetError } from '../src/net/deliver.js';
+import { assertDeliverableUrl, InvalidTargetError } from '../src/net/deliver.ts';
 
 describe('assertDeliverableUrl', () => {
   it('accepts an ordinary https url', () => {

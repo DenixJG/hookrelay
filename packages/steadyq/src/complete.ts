@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
-import { ensureHistoryPartition } from './history.js';
-import type { Job } from './types.js';
+import { ensureHistoryPartition } from './history.ts';
+import type { Job } from './types.ts';
 
 /** Postgres raises check_violation when no partition accepts the row. */
 const NO_PARTITION = '23514';

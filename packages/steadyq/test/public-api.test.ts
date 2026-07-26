@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
-import * as steadyq from '../src/index.js';
+import * as steadyq from '../src/index.ts';
 
 /** createQueue never touches the pool, so a stub is enough here. */
 const fakePool = { query: () => Promise.reject(new Error('not used')) } as unknown as Pool;

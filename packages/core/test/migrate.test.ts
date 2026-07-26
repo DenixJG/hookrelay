@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { migrateCore } from '../src/migrate.js';
-import { setupDatabase } from './helpers/db.js';
+import { migrateCore } from '../src/migrate.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('migrateCore', () => {
   const db = setupDatabase();

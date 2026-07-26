@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
-import { JOB_COLUMNS, toJob, type JobRow } from './rows.js';
-import type { Job } from './types.js';
+import { JOB_COLUMNS, toJob, type JobRow } from './rows.ts';
+import type { Job } from './types.ts';
 
 export interface LeaseContext {
   pool: Pool;

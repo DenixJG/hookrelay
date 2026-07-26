@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createQueue } from '../src/index.js';
-import { setupDatabase } from './helpers/db.js';
+import { createQueue } from '../src/index.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('enqueue inside a caller transaction', () => {
   const db = setupDatabase();

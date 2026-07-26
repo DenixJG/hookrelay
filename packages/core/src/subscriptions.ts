@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Queryable } from 'steadyq';
-import { assertDeliverableUrl } from './net/deliver.js';
-import { generateSecret } from './signing.js';
+import { assertDeliverableUrl } from './net/deliver.ts';
+import { generateSecret } from './signing.ts';
 
 export interface Subscription {
   id: string;

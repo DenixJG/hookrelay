@@ -1,5 +1,5 @@
 import { Pool, type PoolClient } from 'pg';
-import type { Config } from './config.js';
+import type { Config } from './config.ts';
 
 export function createPool(config: Config): Pool {
   return new Pool({ connectionString: config.databaseUrl });

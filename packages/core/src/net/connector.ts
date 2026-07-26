@@ -1,6 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { buildConnector } from 'undici';
-import { assertPublicAddress, BlockedAddressError } from './addresses.js';
+import { assertPublicAddress, BlockedAddressError } from './addresses.ts';
 
 export interface SafeConnectorOptions {
   connectTimeoutMs?: number;

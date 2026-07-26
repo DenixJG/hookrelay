@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { claimIdempotency, completeIdempotency, fingerprintOf } from '../src/idempotency.js';
-import { setupDatabase } from './helpers/db.js';
+import { claimIdempotency, completeIdempotency, fingerprintOf } from '../src/idempotency.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('idempotency', () => {
   const db = setupDatabase();

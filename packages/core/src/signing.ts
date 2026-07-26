@@ -10,11 +10,17 @@ export class SignatureError extends Error {
   }
 }
 
-export interface SignedHeaders {
+/**
+ * A type alias rather than an interface on purpose. Object type aliases get an
+ * implicit index signature, so these headers can be handed to anything expecting
+ * Record<string, string>. An interface cannot, which is a TypeScript subtlety that
+ * only shows up at the call site.
+ */
+export type SignedHeaders = {
   'webhook-id': string;
   'webhook-timestamp': string;
   'webhook-signature': string;
-}
+};
 
 export function generateSecret(): string {
   return SECRET_PREFIX + randomBytes(24).toString('base64');

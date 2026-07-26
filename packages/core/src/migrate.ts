@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { assertSchemaName, migrate as migrateQueue } from 'steadyq';
-import { CORE_DDL } from './schema.js';
+import { CORE_DDL } from './schema.ts';
 
 /**
  * Applies the hookrelay tables and the queue tables together. They share one

@@ -4,7 +4,7 @@ import {
   classifyError,
   classifyStatus,
   DEFAULT_BACKOFF,
-} from '../src/delivery/policy.js';
+} from '../src/delivery/policy.ts';
 
 describe('classifyStatus', () => {
   it('treats every 2xx as success', () => {

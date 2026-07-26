@@ -1,5 +1,5 @@
-import { assertSchemaName } from './identifiers.js';
-import { claim, type ClaimContext, type ClaimOptions } from './claim.js';
+import { assertSchemaName } from './identifiers.ts';
+import { claim, type ClaimContext, type ClaimOptions } from './claim.ts';
 import {
   ack,
   fail,
@@ -8,17 +8,17 @@ import {
   type FailOptions,
   type NackOptions,
   type NackOutcome,
-} from './complete.js';
+} from './complete.ts';
 import {
   enqueue,
   enqueueBatch,
   type BatchItem,
   type BatchResult,
   type EnqueueContext,
-} from './enqueue.js';
-import { extendLease, type LeaseContext } from './lease.js';
-import { stats, type QueueStats, type StatsContext } from './stats.js';
-import type { EnqueueOptions, EnqueueResult, ExecutorOption, Job, QueueOptions } from './types.js';
+} from './enqueue.ts';
+import { extendLease, type LeaseContext } from './lease.ts';
+import { stats, type QueueStats, type StatsContext } from './stats.ts';
+import type { EnqueueOptions, EnqueueResult, ExecutorOption, Job, QueueOptions } from './types.ts';
 
 export interface Queue {
   enqueue(

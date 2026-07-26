@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Webhook } from 'standardwebhooks';
-import { generateSecret, sign } from '../src/signing.js';
+import { generateSecret, sign } from '../src/signing.ts';
 
 const id = 'msg_2KWPBgLlAfxdpx2AI54pPJ85f4W';
 const payload = '{"type":"contact.created","timestamp":"2026-07-26T10:00:00.000Z","data":{}}';

@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createQueue, type Queue } from 'steadyq';
-import { DELIVERY_QUEUE, ingestEvent } from '../src/ingest.js';
-import { createSubscription } from '../src/subscriptions.js';
-import { setupDatabase } from './helpers/db.js';
+import { DELIVERY_QUEUE, ingestEvent } from '../src/ingest.ts';
+import { createSubscription } from '../src/subscriptions.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('ingestEvent', () => {
   const db = setupDatabase();

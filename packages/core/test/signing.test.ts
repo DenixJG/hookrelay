@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildEnvelope, generateSecret, sign, SignatureError, verify } from '../src/signing.js';
+import { buildEnvelope, generateSecret, sign, SignatureError, verify } from '../src/signing.ts';
 
 const secret = 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw';
 const id = 'msg_2KWPBgLlAfxdpx2AI54pPJ85f4W';

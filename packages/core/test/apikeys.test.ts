@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createApiKey, resolveApiKey } from '../src/apikeys.js';
-import { setupDatabase } from './helpers/db.js';
+import { createApiKey, resolveApiKey } from '../src/apikeys.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('api keys', () => {
   const db = setupDatabase();

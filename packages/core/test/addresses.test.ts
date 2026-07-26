@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertPublicAddress, BlockedAddressError, isPublicAddress } from '../src/net/addresses.js';
+import { assertPublicAddress, BlockedAddressError, isPublicAddress } from '../src/net/addresses.ts';
 
 describe('isPublicAddress', () => {
   it('accepts ordinary public addresses', () => {

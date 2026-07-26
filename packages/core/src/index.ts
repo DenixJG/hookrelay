@@ -1,7 +1,7 @@
-export { loadConfig, type Config, type LogLevel } from './config.js';
-export { createPool, withTransaction } from './db.js';
-export { migrateCore } from './migrate.js';
-export { CORE_DDL } from './schema.js';
+export { loadConfig, type Config, type LogLevel } from './config.ts';
+export { createPool, withTransaction } from './db.ts';
+export { migrateCore } from './migrate.ts';
+export { CORE_DDL } from './schema.ts';
 export {
   buildEnvelope,
   generateSecret,
@@ -9,16 +9,16 @@ export {
   SignatureError,
   verify,
   type SignedHeaders,
-} from './signing.js';
-export { assertPublicAddress, BlockedAddressError, isPublicAddress } from './net/addresses.js';
+} from './signing.ts';
+export { assertPublicAddress, BlockedAddressError, isPublicAddress } from './net/addresses.ts';
 export {
   backoffMs,
   classifyError,
   classifyStatus,
   DEFAULT_BACKOFF,
   type Classification,
-} from './delivery/policy.js';
-export { createSafeConnector, type SafeConnectorOptions } from './net/connector.js';
+} from './delivery/policy.ts';
+export { createSafeConnector, type SafeConnectorOptions } from './net/connector.ts';
 export {
   assertDeliverableUrl,
   createDeliverer,
@@ -27,8 +27,8 @@ export {
   type DeliveryOutcome,
   type DeliveryRequest,
   type DelivererOptions,
-} from './net/deliver.js';
-export { createApiKey, resolveApiKey } from './apikeys.js';
+} from './net/deliver.ts';
+export { createApiKey, resolveApiKey } from './apikeys.ts';
 export {
   createSubscription,
   listSubscriptions,
@@ -36,11 +36,11 @@ export {
   type CreatedSubscription,
   type DeliveryTarget,
   type Subscription,
-} from './subscriptions.js';
+} from './subscriptions.ts';
 export {
   claimIdempotency,
   completeIdempotency,
   fingerprintOf,
   type IdempotencyDecision,
-} from './idempotency.js';
-export { DELIVERY_QUEUE, ingestEvent, type DeliveryJobPayload, type IngestDeps } from './ingest.js';
+} from './idempotency.ts';
+export { DELIVERY_QUEUE, ingestEvent, type DeliveryJobPayload, type IngestDeps } from './ingest.ts';

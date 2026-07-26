@@ -3,8 +3,8 @@ import {
   createSubscription,
   listSubscriptions,
   subscriptionsForEvent,
-} from '../src/subscriptions.js';
-import { setupDatabase } from './helpers/db.js';
+} from '../src/subscriptions.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('subscriptions', () => {
   const db = setupDatabase();

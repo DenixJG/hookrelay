@@ -1,6 +1,6 @@
 import { Agent } from 'undici';
-import { classifyError, classifyStatus, type Classification } from '../delivery/policy.js';
-import { createSafeConnector, type SafeConnectorOptions } from './connector.js';
+import { classifyError, classifyStatus, type Classification } from '../delivery/policy.ts';
+import { createSafeConnector, type SafeConnectorOptions } from './connector.ts';
 
 export class InvalidTargetError extends Error {
   constructor(reason: string) {

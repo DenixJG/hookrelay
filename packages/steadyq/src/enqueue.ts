@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import type { EnqueueOptions, EnqueueResult, ExecutorOption, Queryable } from './types.js';
+import type { EnqueueOptions, EnqueueResult, ExecutorOption, Queryable } from './types.ts';
 
 export interface EnqueueContext {
   pool: Pool;

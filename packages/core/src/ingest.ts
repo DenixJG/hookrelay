@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { Queue } from 'steadyq';
-import { withTransaction } from './db.js';
-import { subscriptionsForEvent } from './subscriptions.js';
+import { withTransaction } from './db.ts';
+import { subscriptionsForEvent } from './subscriptions.ts';
 
 export const DELIVERY_QUEUE = 'deliveries';
 

@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Agent } from 'undici';
-import { createSafeConnector } from '../src/net/connector.js';
+import { createSafeConnector } from '../src/net/connector.ts';
 
 let server: Server;
 let port = 0;

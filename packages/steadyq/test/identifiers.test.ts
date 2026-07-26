@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertSchemaName } from '../src/identifiers.js';
+import { assertSchemaName } from '../src/identifiers.ts';
 
 describe('assertSchemaName', () => {
   it('accepts plain lowercase identifiers', () => {
