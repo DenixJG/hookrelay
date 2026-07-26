@@ -111,6 +111,32 @@ try {
 caller transaction open around those is what pins the MVCC horizon and causes the bloat
 this library is shaped to avoid.
 
+## Ordering per key
+
+Pass `ordered: true` to a claim and no two jobs sharing a `partitionKey` are ever in
+flight at the same time, so a consumer sees the events of one key in the order they
+were queued. Jobs with no `partitionKey` are unaffected.
+
+```ts
+const jobs = await q.claim('deliveries', {
+  limit: 20,
+  leaseMs: 30_000,
+  workerId: 'w1',
+  ordered: true,
+});
+```
+
+Ordering costs parallelism, which is why it is asked for per claim rather than
+imposed on a queue. An ordered batch can also come back shorter than the limit, since
+at most one job per partition is handed out at a time.
+
+Under the hood this takes two statements in one transaction: the candidate partitions
+are locked, then the claim runs with a snapshot fresh enough to see every claim anyone
+else has committed. A single statement cannot do it. Each statement gets its own
+snapshot under READ COMMITTED, so two concurrent claims would both see a partition as
+free, and an advisory lock inside the statement is released before the worker even
+starts on the job.
+
 ## Retention
 
 Completed and failed jobs go to `steadyq_history`, which is partitioned by day. Partitions

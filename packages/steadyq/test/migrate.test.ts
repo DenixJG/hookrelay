@@ -25,6 +25,9 @@ describe('migrate', () => {
     expect(indexes.rows.map((r) => r.indexname)).toEqual([
       'steadyq_jobs_claim',
       'steadyq_jobs_dedupe',
+      // Ordered claiming asks whether a partition is busy, and that question needs
+      // its own partial index or it scans the table on every claim.
+      'steadyq_jobs_partition',
       'steadyq_jobs_pkey',
     ]);
   });
@@ -33,16 +36,16 @@ describe('migrate', () => {
     const applied = await db.pool.query<{ version: number }>(
       `SELECT version FROM ${db.schema}.steadyq_migrations ORDER BY version`,
     );
-    expect(applied.rows.map((r) => r.version)).toEqual([1]);
+    expect(applied.rows.map((r) => r.version)).toEqual([1, 2]);
   });
 
   it('is idempotent, so running it twice changes nothing', async () => {
     const version = await migrate(db.pool, { schema: db.schema });
-    expect(version).toBe(1);
+    expect(version).toBe(2);
     const applied = await db.pool.query(
       `SELECT count(*)::int AS n FROM ${db.schema}.steadyq_migrations`,
     );
-    expect(applied.rows[0]).toEqual({ n: 1 });
+    expect(applied.rows[0]).toEqual({ n: 2 });
   });
 
   it('refuses a schema name that is not a plain identifier', async () => {
