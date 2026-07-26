@@ -37,3 +37,10 @@ export {
   type DeliveryTarget,
   type Subscription,
 } from './subscriptions.js';
+export {
+  claimIdempotency,
+  completeIdempotency,
+  fingerprintOf,
+  type IdempotencyDecision,
+} from './idempotency.js';
+export { DELIVERY_QUEUE, ingestEvent, type DeliveryJobPayload, type IngestDeps } from './ingest.js';
