@@ -150,7 +150,11 @@ export async function runOnce(
       return;
     }
 
-    const wait = backoffMs(job.attempt, { ...DEFAULT_BACKOFF, random });
+    // Retry-After only wins when it asks for more patience than our own backoff.
+    // A receiver asking for less does not know how much load we are carrying
+    // towards every other destination.
+    const backoff = backoffMs(job.attempt, { ...DEFAULT_BACKOFF, random });
+    const wait = Math.max(backoff, outcome.retryAfterMs ?? 0);
     const result = await deps.queue.nack(job, {
       retryAt: new Date(deps.now().getTime() + wait),
       error: reason,

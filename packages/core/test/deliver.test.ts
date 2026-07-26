@@ -51,4 +51,10 @@ describe('assertDeliverableUrl', () => {
       );
     }
   });
+
+  it('keeps the query string, since it can carry a routing token', () => {
+    expect(assertDeliverableUrl('https://h.example.com/x?t=1', { allowHttp: false }).search).toBe(
+      '?t=1',
+    );
+  });
 });

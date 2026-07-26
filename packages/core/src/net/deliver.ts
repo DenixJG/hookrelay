@@ -1,5 +1,6 @@
 import { Agent } from 'undici';
 import { classifyError, classifyStatus, type Classification } from '../delivery/policy.ts';
+import { parseRetryAfter } from '../delivery/retry-after.ts';
 import { createSafeConnector, type SafeConnectorOptions } from './connector.ts';
 
 export class InvalidTargetError extends Error {
@@ -40,6 +41,11 @@ export interface DeliveryOutcome {
   status: number | null;
   reason: string | null;
   durationMs: number;
+  /**
+   * What the receiver asked for in Retry-After, in milliseconds, or null. Reading
+   * the header belongs here. Deciding whether to obey it belongs to the caller.
+   */
+  retryAfterMs: number | null;
 }
 
 export interface DelivererOptions {
@@ -47,6 +53,8 @@ export interface DelivererOptions {
   timeoutMs: number;
   /** Bytes of response body read before the rest is discarded. */
   responseLimitBytes?: number;
+  /** Longest wait a receiver can ask for through Retry-After. */
+  retryAfterCapMs?: number;
   connector?: SafeConnectorOptions;
   now?: () => number;
 }
@@ -63,6 +71,7 @@ export function createDeliverer(opts: DelivererOptions): Deliverer {
     pipelining: 0,
   });
   const limit = opts.responseLimitBytes ?? 8 * 1024;
+  const retryAfterCap = opts.retryAfterCapMs ?? 12 * 60 * 60 * 1000;
   const clock = opts.now ?? ((): number => Date.now());
 
   return async (request) => {
@@ -90,15 +99,27 @@ export function createDeliverer(opts: DelivererOptions): Deliverer {
         // The status is already in hand, and failing to drain changes nothing.
       }
 
+      const retryAfter = response.headers['retry-after'];
       return {
         classification: classifyStatus(response.statusCode),
         status: response.statusCode,
         reason: null,
         durationMs: clock() - startedAt,
+        retryAfterMs: parseRetryAfter(
+          Array.isArray(retryAfter) ? retryAfter[0] : retryAfter,
+          new Date(clock()),
+          retryAfterCap,
+        ),
       };
     } catch (error) {
       const { classification, reason } = classifyError(error);
-      return { classification, status: null, reason, durationMs: clock() - startedAt };
+      return {
+        classification,
+        status: null,
+        reason,
+        durationMs: clock() - startedAt,
+        retryAfterMs: null,
+      };
     }
   };
 }

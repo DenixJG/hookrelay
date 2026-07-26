@@ -27,7 +27,13 @@ describe('runOnce', () => {
 
   function deps(classification: DeliveryOutcome['classification']): WorkerDeps {
     const deliver: Deliverer = () =>
-      Promise.resolve({ classification, status: 200, reason: null, durationMs: 1 });
+      Promise.resolve({
+        classification,
+        status: 200,
+        reason: null,
+        durationMs: 1,
+        retryAfterMs: null,
+      });
     return { pool: db.pool, queue: queue(), deliver, now: () => now, random: () => 0.5 };
   }
 
@@ -124,6 +130,7 @@ describe('runOnce', () => {
         status: 204,
         reason: null,
         durationMs: 1,
+        retryAfterMs: null,
       });
     };
 
@@ -131,5 +138,46 @@ describe('runOnce', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.['webhook-signature']).toMatch(/^v1,/);
     expect(seen[0]?.['webhook-id']).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('waits as long as Retry-After asks when that is longer than the backoff', async () => {
+    // Earlier tests leave rescheduled jobs behind, and the assertion below reads
+    // the table without a filter, so start from an empty queue.
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await seed('retry-after.type');
+    // With random at 0.5 and attempt 1 the backoff is 5 s, so 60 s must win.
+    const patient: Deliverer = () =>
+      Promise.resolve({
+        classification: 'retryable',
+        status: 429,
+        reason: null,
+        durationMs: 1,
+        retryAfterMs: 60_000,
+      });
+
+    await runOnce({ ...deps('retryable'), deliver: patient }, tick);
+    const row = await db.pool.query<{ available_at: Date }>(
+      `SELECT available_at FROM steadyq_jobs`,
+    );
+    expect(row.rows[0]!.available_at.getTime()).toBe(now.getTime() + 60_000);
+  });
+
+  it('ignores Retry-After when it asks for less than the backoff', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await seed('retry-after-short.type');
+    const hasty: Deliverer = () =>
+      Promise.resolve({
+        classification: 'retryable',
+        status: 503,
+        reason: null,
+        durationMs: 1,
+        retryAfterMs: 1_000,
+      });
+
+    await runOnce({ ...deps('retryable'), deliver: hasty }, tick);
+    const row = await db.pool.query<{ available_at: Date }>(
+      `SELECT available_at FROM steadyq_jobs`,
+    );
+    expect(row.rows[0]!.available_at.getTime()).toBe(now.getTime() + 5_000);
   });
 });
