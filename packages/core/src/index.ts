@@ -47,6 +47,11 @@ export { DELIVERY_QUEUE, ingestEvent, type DeliveryJobPayload, type IngestDeps }
 export {
   attemptPartitionNameFor,
   createDeliveries,
+  getDelivery,
+  InvalidCursorError,
+  listDeliveries,
+  retryDeliveries,
+  retryDelivery,
   DELIVERY_COLUMNS,
   ensureAttemptPartition,
   markDead,
@@ -59,6 +64,9 @@ export {
   type Delivery,
   type DeliveryRow,
   type DeliveryState,
+  type Attempt,
+  type DeliveryPage,
+  type RetryOutcome,
   type TransitionInput,
 } from './deliveries.ts';
 export { parseRetryAfter } from './delivery/retry-after.ts';

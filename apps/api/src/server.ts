@@ -9,6 +9,7 @@ import type { Pool } from 'pg';
 import type { Queue } from 'steadyq';
 import { makeRequireTenant } from './auth.ts';
 import { problem } from './problem.ts';
+import { adminRoutes } from './routes/admin.ts';
 import { eventRoutes } from './routes/events.ts';
 import { subscriptionRoutes } from './routes/subscriptions.ts';
 
@@ -87,6 +88,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   const routeDeps: RouteDeps = { ...deps, requireTenant: makeRequireTenant(deps.pool) };
+  await app.register(adminRoutes, routeDeps);
   await app.register(eventRoutes, routeDeps);
   await app.register(subscriptionRoutes, routeDeps);
 

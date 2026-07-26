@@ -193,3 +193,217 @@ export function scheduleNext(
 ): Promise<void> {
   return transition(db, 'pending', input);
 }
+
+export interface Attempt {
+  attempt: number;
+  status: number | null;
+  error: string | null;
+  responseSnippet: string | null;
+  durationMs: number;
+  attemptedAt: Date;
+}
+
+export interface DeliveryPage {
+  deliveries: Delivery[];
+  /** Opaque. Pass it back to get the next page, or null when there is no more. */
+  nextCursor: string | null;
+}
+
+/**
+ * The cursor carries the sort key of the last row seen. Paging by offset would
+ * make every page slower than the last on a table that only grows, and it skips
+ * or repeats rows when new ones arrive while someone is paging.
+ */
+function encodeCursor(delivery: Delivery): string {
+  return Buffer.from(`${delivery.createdAt.toISOString()}|${delivery.id}`, 'utf8').toString(
+    'base64url',
+  );
+}
+
+function decodeCursor(cursor: string): { createdAt: Date; id: string } | null {
+  const [at, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
+  if (at === undefined || id === undefined) {
+    return null;
+  }
+  const createdAt = new Date(at);
+  return Number.isNaN(createdAt.getTime()) ? null : { createdAt, id };
+}
+
+export class InvalidCursorError extends Error {
+  constructor() {
+    super('cursor is not one this api handed out');
+    this.name = 'InvalidCursorError';
+  }
+}
+
+export async function listDeliveries(
+  db: Queryable,
+  input: {
+    tenantId: string;
+    state?: DeliveryState;
+    subscriptionId?: string;
+    limit: number;
+    cursor?: string;
+  },
+): Promise<DeliveryPage> {
+  const after = input.cursor === undefined ? null : decodeCursor(input.cursor);
+  if (input.cursor !== undefined && after === null) {
+    throw new InvalidCursorError();
+  }
+
+  // One more than asked for, so the presence of a next page is known without a
+  // second count query.
+  const found = await db.query<DeliveryRow>(
+    `SELECT ${DELIVERY_COLUMNS}
+       FROM hookrelay_deliveries
+      WHERE tenant_id = $1
+        AND ($2::text IS NULL OR state = $2)
+        AND ($3::uuid IS NULL OR subscription_id = $3)
+        AND ($4::timestamptz IS NULL OR (created_at, id) < ($4, $5::uuid))
+      ORDER BY created_at DESC, id DESC
+      LIMIT $6`,
+    [
+      input.tenantId,
+      input.state ?? null,
+      input.subscriptionId ?? null,
+      after?.createdAt ?? null,
+      after?.id ?? null,
+      input.limit + 1,
+    ],
+  );
+
+  const page = found.rows.slice(0, input.limit).map(toDelivery);
+  const hasMore = found.rows.length > input.limit;
+  return {
+    deliveries: page,
+    nextCursor: hasMore && page.length > 0 ? encodeCursor(page[page.length - 1]!) : null,
+  };
+}
+
+/**
+ * Scoped by tenant, and a delivery belonging to someone else is reported as absent
+ * rather than forbidden, so the answer does not confirm that the id exists.
+ */
+export async function getDelivery(
+  db: Queryable,
+  tenantId: string,
+  id: string,
+): Promise<{ delivery: Delivery; attempts: Attempt[] } | null> {
+  const found = await db.query<DeliveryRow>(
+    `SELECT ${DELIVERY_COLUMNS} FROM hookrelay_deliveries WHERE tenant_id = $1 AND id = $2`,
+    [tenantId, id],
+  );
+  const row = found.rows[0];
+  if (row === undefined) {
+    return null;
+  }
+
+  const attempts = await db.query<{
+    attempt: number;
+    status: number | null;
+    error: string | null;
+    response_snippet: string | null;
+    duration_ms: number;
+    attempted_at: Date;
+  }>(
+    `SELECT attempt, status, error, response_snippet, duration_ms, attempted_at
+       FROM hookrelay_delivery_attempts WHERE delivery_id = $1 ORDER BY attempt`,
+    [id],
+  );
+
+  return {
+    delivery: toDelivery(row),
+    attempts: attempts.rows.map((a) => ({
+      attempt: a.attempt,
+      status: a.status,
+      error: a.error,
+      responseSnippet: a.response_snippet,
+      durationMs: a.duration_ms,
+      attemptedAt: a.attempted_at,
+    })),
+  };
+}
+
+export type RetryOutcome =
+  { kind: 'queued'; delivery: Delivery } | { kind: 'not-found' } | { kind: 'already-pending' };
+
+/**
+ * Only a delivery that has stopped moving can be retried. One that is still
+ * pending already has a retry scheduled, and queueing a second job would double
+ * the load on a receiver that may still be unwell.
+ *
+ * Stripe answers differently: a manual resend there does not cancel the automatic
+ * retry, so two deliveries end up in flight. That is confusing and it is not what
+ * this does.
+ *
+ * The attempt counter goes back to zero and the previous attempts stay in the
+ * record. The history is never erased.
+ */
+export async function retryDelivery(
+  db: Queryable,
+  enqueue: (delivery: Delivery) => Promise<void>,
+  input: { tenantId: string; id: string; now: Date },
+): Promise<RetryOutcome> {
+  const found = await db.query<DeliveryRow>(
+    `SELECT ${DELIVERY_COLUMNS} FROM hookrelay_deliveries
+      WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+    [input.tenantId, input.id],
+  );
+  const row = found.rows[0];
+  if (row === undefined) {
+    return { kind: 'not-found' };
+  }
+  if (row.state === 'pending' || row.state === 'delivered') {
+    return { kind: 'already-pending' };
+  }
+
+  const updated = await db.query<DeliveryRow>(
+    `UPDATE hookrelay_deliveries
+        SET state = 'pending', attempts = 0, next_attempt_at = $2, updated_at = $2
+      WHERE id = $1
+      RETURNING ${DELIVERY_COLUMNS}`,
+    [input.id, input.now],
+  );
+  const delivery = toDelivery(updated.rows[0]!);
+  await enqueue(delivery);
+  return { kind: 'queued', delivery };
+}
+
+/**
+ * For recovering from an outage. Capped per call and reporting how many it queued,
+ * so recovering thousands of events is a paged operation rather than one query that
+ * takes the database down with it.
+ */
+export async function retryDeliveries(
+  db: Queryable,
+  enqueue: (delivery: Delivery) => Promise<void>,
+  input: {
+    tenantId: string;
+    subscriptionId?: string;
+    since?: Date;
+    limit: number;
+    now: Date;
+  },
+): Promise<{ retried: number }> {
+  const updated = await db.query<DeliveryRow>(
+    `UPDATE hookrelay_deliveries
+        SET state = 'pending', attempts = 0, next_attempt_at = $5, updated_at = $5
+      WHERE id IN (
+        SELECT id FROM hookrelay_deliveries
+         WHERE tenant_id = $1
+           AND state IN ('dead', 'failed')
+           AND ($2::uuid IS NULL OR subscription_id = $2)
+           AND ($3::timestamptz IS NULL OR created_at >= $3)
+         ORDER BY created_at
+         LIMIT $4
+         FOR UPDATE
+      )
+      RETURNING ${DELIVERY_COLUMNS}`,
+    [input.tenantId, input.subscriptionId ?? null, input.since ?? null, input.limit, input.now],
+  );
+
+  for (const row of updated.rows) {
+    await enqueue(toDelivery(row));
+  }
+  return { retried: updated.rows.length };
+}
