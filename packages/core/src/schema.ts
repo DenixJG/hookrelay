@@ -3,7 +3,7 @@
  * the schema name is interpolated once instead of fourteen times, which is where
  * mistakes get in.
  */
-export const CORE_DDL = `
+const V1 = `
 CREATE TABLE IF NOT EXISTS hookrelay_tenants (
     id         text        PRIMARY KEY,
     name       text        NOT NULL,
@@ -106,3 +106,25 @@ CREATE TABLE IF NOT EXISTS hookrelay_idempotency (
     PRIMARY KEY (tenant_id, key)
 );
 `;
+
+/**
+ * The circuit breaker needs columns that do not exist yet, and an ALTER cannot be
+ * expressed as a repeatable CREATE IF NOT EXISTS. That is what turns this into a
+ * versioned list rather than one idempotent blob.
+ *
+ * Quarantine deliberately does not touch `status`. A status that stops new
+ * deliveries would drop events for that subscriber, which is the opposite of what a
+ * retry window is for. It defers instead, and the deferral is visible so an operator
+ * can decide to pause the subscription on purpose.
+ */
+const V2 = `
+ALTER TABLE hookrelay_subscriptions
+    ADD COLUMN IF NOT EXISTS consecutive_failures int NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS quarantined_until    timestamptz,
+    ADD COLUMN IF NOT EXISTS quarantine_level     int NOT NULL DEFAULT 0;
+`;
+
+export const CORE_MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
+  { version: 1, sql: V1 },
+  { version: 2, sql: V2 },
+];

@@ -18,6 +18,7 @@ describe('migrateCore', () => {
       'hookrelay_delivery_attempts',
       'hookrelay_events',
       'hookrelay_idempotency',
+      'hookrelay_migrations',
       'hookrelay_subscriptions',
       'hookrelay_tenants',
     ]);
@@ -32,8 +33,27 @@ describe('migrateCore', () => {
     expect(found.rows[0]?.n).toBe(1);
   });
 
-  it('is idempotent', async () => {
-    await expect(migrateCore(db.pool, db.schema)).resolves.toBeUndefined();
+  it('is idempotent and reports the version it applied', async () => {
+    await expect(migrateCore(db.pool, db.schema)).resolves.toBe(2);
+    const applied = await db.pool.query<{ version: number }>(
+      `SELECT version FROM hookrelay_migrations ORDER BY version`,
+    );
+    expect(applied.rows.map((r) => r.version)).toEqual([1, 2]);
+  });
+
+  it('adds the circuit breaker columns to subscriptions', async () => {
+    const columns = await db.pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = $1 AND table_name = 'hookrelay_subscriptions'
+          AND column_name IN ('consecutive_failures', 'quarantined_until', 'quarantine_level')
+        ORDER BY column_name`,
+      [db.schema],
+    );
+    expect(columns.rows.map((r) => r.column_name)).toEqual([
+      'consecutive_failures',
+      'quarantine_level',
+      'quarantined_until',
+    ]);
   });
 
   it('refuses a schema name that is not a plain identifier', async () => {
