@@ -10,3 +10,4 @@ export {
   verify,
   type SignedHeaders,
 } from './signing.js';
+export { assertPublicAddress, BlockedAddressError, isPublicAddress } from './net/addresses.js';
