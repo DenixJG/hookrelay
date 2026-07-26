@@ -8,6 +8,7 @@ const fakePool = { query: () => Promise.reject(new Error('not used')) } as unkno
 describe('public API', () => {
   it('exports exactly the intended runtime surface', () => {
     expect(Object.keys(steadyq).sort()).toEqual([
+      'assertSchemaName',
       'createQueue',
       'dropHistoryBefore',
       'ensureHistoryPartition',
