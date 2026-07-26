@@ -53,12 +53,19 @@ describe('ingestEvent', () => {
     );
     expect(event.rows[0]).toEqual({ type: 'invoice.paid', data: { total: 100 } });
 
-    const jobs = await db.pool.query<{ payload: { eventId: string; subscriptionId: string } }>(
-      `SELECT payload FROM steadyq_jobs WHERE queue = $1 AND payload->>'eventId' = $2`,
-      [DELIVERY_QUEUE, result.eventId],
+    const deliveries = await db.pool.query<{ id: string; state: string; attempts: number }>(
+      `SELECT id, state, attempts FROM hookrelay_deliveries WHERE event_id = $1`,
+      [result.eventId],
     );
-    expect(jobs.rows).toHaveLength(2);
-    expect(new Set(jobs.rows.map((r) => r.payload.subscriptionId)).size).toBe(2);
+    expect(deliveries.rows).toHaveLength(2);
+    expect(deliveries.rows.every((r) => r.state === 'pending' && r.attempts === 0)).toBe(true);
+
+    const jobs = await db.pool.query<{ payload: { deliveryId: string } }>(
+      `SELECT payload FROM steadyq_jobs WHERE queue = $1`,
+      [DELIVERY_QUEUE],
+    );
+    const queued = new Set(jobs.rows.map((r) => r.payload.deliveryId));
+    expect(deliveries.rows.every((r) => queued.has(r.id))).toBe(true);
   });
 
   it('stores the event even when nothing is subscribed to it', async () => {
@@ -98,21 +105,31 @@ describe('ingestEvent', () => {
       `SELECT count(*)::int AS n FROM hookrelay_events WHERE type = 'will.rollback'`,
     );
     expect(stored.rows[0]?.n).toBe(0);
+
+    // The delivery rows went back with it, not just the event.
+    const orphans = await db.pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM hookrelay_deliveries d
+        LEFT JOIN hookrelay_events e ON e.id = d.event_id WHERE e.id IS NULL`,
+    );
+    expect(orphans.rows[0]?.n).toBe(0);
   });
 
-  it('gives each job a dedupe key so a retried ingest cannot double deliver', async () => {
+  it('uses the delivery id as the dedupe key, so a retried ingest cannot double deliver', async () => {
     const result = await ingestEvent(deps(), {
       tenantId: 't1',
       type: 'invoice.paid',
       data: {},
       now,
     });
-    const jobs = await db.pool.query<{ dedupe_key: string }>(
-      `SELECT dedupe_key FROM steadyq_jobs WHERE payload->>'eventId' = $1`,
+    const rows = await db.pool.query<{ dedupe_key: string; delivery_id: string }>(
+      `SELECT j.dedupe_key, d.id AS delivery_id
+         FROM steadyq_jobs j
+         JOIN hookrelay_deliveries d ON d.id = (j.payload->>'deliveryId')::uuid
+        WHERE d.event_id = $1`,
       [result.eventId],
     );
-    expect(jobs.rows).toHaveLength(2);
-    expect(jobs.rows.every((r) => r.dedupe_key.startsWith(result.eventId))).toBe(true);
+    expect(rows.rows).toHaveLength(2);
+    expect(rows.rows.every((r) => r.dedupe_key === r.delivery_id)).toBe(true);
   });
 
   it('sets the partition key to the subscription, ready for ordered delivery later', async () => {
@@ -122,13 +139,15 @@ describe('ingestEvent', () => {
       data: {},
       now,
     });
-    const jobs = await db.pool.query<{
-      partition_key: string;
-      payload: { subscriptionId: string };
-    }>(`SELECT partition_key, payload FROM steadyq_jobs WHERE payload->>'eventId' = $1`, [
-      result.eventId,
-    ]);
-    expect(jobs.rows.every((r) => r.partition_key === r.payload.subscriptionId)).toBe(true);
+    const rows = await db.pool.query<{ partition_key: string; subscription_id: string }>(
+      `SELECT j.partition_key, d.subscription_id
+         FROM steadyq_jobs j
+         JOIN hookrelay_deliveries d ON d.id = (j.payload->>'deliveryId')::uuid
+        WHERE d.event_id = $1`,
+      [result.eventId],
+    );
+    expect(rows.rows).toHaveLength(2);
+    expect(rows.rows.every((r) => r.partition_key === r.subscription_id)).toBe(true);
   });
 
   it('carries the tenant in the job, so the worker never has to guess it', async () => {
@@ -138,10 +157,14 @@ describe('ingestEvent', () => {
       data: {},
       now,
     });
-    const jobs = await db.pool.query<{ payload: { tenantId: string } }>(
-      `SELECT payload FROM steadyq_jobs WHERE payload->>'eventId' = $1`,
+    const rows = await db.pool.query<{ payload: { tenantId: string } }>(
+      `SELECT j.payload
+         FROM steadyq_jobs j
+         JOIN hookrelay_deliveries d ON d.id = (j.payload->>'deliveryId')::uuid
+        WHERE d.event_id = $1`,
       [result.eventId],
     );
-    expect(jobs.rows.every((r) => r.payload.tenantId === 't1')).toBe(true);
+    expect(rows.rows).toHaveLength(2);
+    expect(rows.rows.every((r) => r.payload.tenantId === 't1')).toBe(true);
   });
 });

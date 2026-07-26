@@ -27,7 +27,14 @@ describe('runOnce', () => {
 
   function deps(classification: DeliveryOutcome['classification']): WorkerDeps {
     const deliver: Deliverer = () =>
-      Promise.resolve({ classification, status: 200, reason: null, durationMs: 1 });
+      Promise.resolve({
+        classification,
+        status: 200,
+        reason: null,
+        durationMs: 1,
+        retryAfterMs: null,
+        responseSnippet: null,
+      });
     return { pool: db.pool, queue: queue(), deliver, now: () => now, random: () => 0.5 };
   }
 
@@ -101,11 +108,15 @@ describe('runOnce', () => {
     });
   });
 
-  it('retires a job whose subscription disappeared', async () => {
+  it('retires a job whose subscription is no longer active', async () => {
+    // The subscription cannot simply be deleted any more: a foreign key from the
+    // delivery rows keeps the history from disappearing with it. Pausing is what
+    // actually happens in practice.
     await seed('orphan.type');
-    await db.pool.query(`DELETE FROM hookrelay_subscriptions WHERE $1 = ANY (event_types)`, [
-      'orphan.type',
-    ]);
+    await db.pool.query(
+      `UPDATE hookrelay_subscriptions SET status = 'paused' WHERE $1 = ANY (event_types)`,
+      ['orphan.type'],
+    );
 
     expect(await runOnce(deps('success'), tick)).toMatchObject({ claimed: 1, failed: 1 });
   });
@@ -120,6 +131,8 @@ describe('runOnce', () => {
         status: 204,
         reason: null,
         durationMs: 1,
+        retryAfterMs: null,
+        responseSnippet: null,
       });
     };
 
@@ -127,5 +140,132 @@ describe('runOnce', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.['webhook-signature']).toMatch(/^v1,/);
     expect(seen[0]?.['webhook-id']).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('waits as long as Retry-After asks when that is longer than the backoff', async () => {
+    // Earlier tests leave rescheduled jobs behind, and the assertion below reads
+    // the table without a filter, so start from an empty queue.
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await seed('retry-after.type');
+    // With random at 0.5 and attempt 1 the backoff is 5 s, so 60 s must win.
+    const patient: Deliverer = () =>
+      Promise.resolve({
+        classification: 'retryable',
+        status: 429,
+        reason: null,
+        durationMs: 1,
+        retryAfterMs: 60_000,
+        responseSnippet: null,
+      });
+
+    await runOnce({ ...deps('retryable'), deliver: patient }, tick);
+    const row = await db.pool.query<{ available_at: Date }>(
+      `SELECT available_at FROM steadyq_jobs`,
+    );
+    expect(row.rows[0]!.available_at.getTime()).toBe(now.getTime() + 60_000);
+  });
+
+  it('ignores Retry-After when it asks for less than the backoff', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await seed('retry-after-short.type');
+    const hasty: Deliverer = () =>
+      Promise.resolve({
+        classification: 'retryable',
+        status: 503,
+        reason: null,
+        durationMs: 1,
+        retryAfterMs: 1_000,
+        responseSnippet: null,
+      });
+
+    await runOnce({ ...deps('retryable'), deliver: hasty }, tick);
+    const row = await db.pool.query<{ available_at: Date }>(
+      `SELECT available_at FROM steadyq_jobs`,
+    );
+    expect(row.rows[0]!.available_at.getTime()).toBe(now.getTime() + 5_000);
+  });
+
+  it('records an attempt and moves the delivery to delivered', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await seed('recorded.type');
+    await runOnce(deps('success'), tick);
+
+    const delivery = await db.pool.query<{ state: string; attempts: number; last_status: number }>(
+      `SELECT d.state, d.attempts, d.last_status FROM hookrelay_deliveries d
+         JOIN hookrelay_events e ON e.id = d.event_id WHERE e.type = 'recorded.type'`,
+    );
+    expect(delivery.rows[0]).toMatchObject({ state: 'delivered', attempts: 1, last_status: 200 });
+
+    const attempts = await db.pool.query<{ attempt: number; status: number }>(
+      `SELECT a.attempt, a.status FROM hookrelay_delivery_attempts a
+         JOIN hookrelay_deliveries d ON d.id = a.delivery_id
+         JOIN hookrelay_events e ON e.id = d.event_id WHERE e.type = 'recorded.type'`,
+    );
+    expect(attempts.rows).toEqual([{ attempt: 1, status: 200 }]);
+  });
+
+  it('leaves the delivery pending with a next attempt when it can be retried', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await seed('pending.type');
+    await runOnce(deps('retryable'), tick);
+
+    const delivery = await db.pool.query<{ state: string; next_attempt_at: Date }>(
+      `SELECT d.state, d.next_attempt_at FROM hookrelay_deliveries d
+         JOIN hookrelay_events e ON e.id = d.event_id WHERE e.type = 'pending.type'`,
+    );
+    expect(delivery.rows[0]?.state).toBe('pending');
+    expect(delivery.rows[0]!.next_attempt_at.getTime()).toBeGreaterThan(now.getTime());
+  });
+
+  it('marks the delivery failed on a permanent rejection, and still records the attempt', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await seed('rejected.type');
+    await runOnce(deps('permanent'), tick);
+
+    const delivery = await db.pool.query<{ state: string }>(
+      `SELECT d.state FROM hookrelay_deliveries d
+         JOIN hookrelay_events e ON e.id = d.event_id WHERE e.type = 'rejected.type'`,
+    );
+    expect(delivery.rows[0]?.state).toBe('failed');
+
+    const attempts = await db.pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM hookrelay_delivery_attempts a
+         JOIN hookrelay_deliveries d ON d.id = a.delivery_id
+         JOIN hookrelay_events e ON e.id = d.event_id WHERE e.type = 'rejected.type'`,
+    );
+    expect(attempts.rows[0]?.n).toBe(1);
+  });
+
+  it('marks the delivery dead once the attempts run out, which is the dlq', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    await createSubscription(db.pool, {
+      tenantId: 't1',
+      url: 'https://x.example.com/dead',
+      eventTypes: ['dead.type'],
+      now,
+    });
+    // One attempt allowed, so the first retryable failure exhausts it.
+    const q = queue();
+    const event = await ingestEvent(
+      { pool: db.pool, queue: q },
+      {
+        tenantId: 't1',
+        type: 'dead.type',
+        data: {},
+        now,
+      },
+    );
+    await db.pool.query(`UPDATE steadyq_jobs SET max_attempts = 1`);
+
+    await runOnce(deps('retryable'), tick);
+
+    const delivery = await db.pool.query<{ state: string; attempts: number }>(
+      `SELECT state, attempts FROM hookrelay_deliveries WHERE event_id = $1`,
+      [event.eventId],
+    );
+    expect(delivery.rows[0]).toMatchObject({ state: 'dead', attempts: 1 });
+
+    const left = await db.pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM steadyq_jobs`);
+    expect(left.rows[0]?.n).toBe(0);
   });
 });

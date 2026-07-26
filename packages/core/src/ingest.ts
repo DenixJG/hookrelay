@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { Queue } from 'steadyq';
 import { withTransaction } from './db.ts';
+import { createDeliveries } from './deliveries.ts';
 import { subscriptionsForEvent } from './subscriptions.ts';
 
 export const DELIVERY_QUEUE = 'deliveries';
 
 export interface DeliveryJobPayload {
-  eventId: string;
-  subscriptionId: string;
+  deliveryId: string;
   tenantId: string;
 }
 
@@ -35,20 +35,28 @@ export async function ingestEvent(
       return { eventId, enqueued: 0 };
     }
 
+    const deliveries = await createDeliveries(client, {
+      tenantId: input.tenantId,
+      eventId,
+      subscriptionIds: targets.map((target) => target.id),
+      now: input.now,
+    });
+
     // The executor is what makes this the outbox pattern rather than a hopeful
-    // sequence of two writes. Event and jobs land together or neither does.
+    // sequence of writes. Event, delivery records and jobs land together or none
+    // of them does.
     const enqueued = await deps.queue.enqueueBatch(
       DELIVERY_QUEUE,
-      targets.map((target) => ({
+      deliveries.map((delivery) => ({
         payload: {
-          eventId,
-          subscriptionId: target.id,
+          deliveryId: delivery.id,
           tenantId: input.tenantId,
         } satisfies DeliveryJobPayload,
-        // Makes a retried ingest idempotent at the queue level too.
-        dedupeKey: `${eventId}:${target.id}`,
+        // The delivery id is already unique per event and subscription, so it is
+        // the dedupe key with nothing to concatenate.
+        dedupeKey: delivery.id,
         // Unused for now. Per subscription ordering in a later phase reads this.
-        partitionKey: target.id,
+        partitionKey: delivery.subscriptionId,
       })),
       { executor: client },
     );

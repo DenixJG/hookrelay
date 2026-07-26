@@ -1,5 +1,6 @@
 import { Agent } from 'undici';
 import { classifyError, classifyStatus, type Classification } from '../delivery/policy.ts';
+import { parseRetryAfter } from '../delivery/retry-after.ts';
 import { createSafeConnector, type SafeConnectorOptions } from './connector.ts';
 
 export class InvalidTargetError extends Error {
@@ -40,6 +41,13 @@ export interface DeliveryOutcome {
   status: number | null;
   reason: string | null;
   durationMs: number;
+  /**
+   * What the receiver asked for in Retry-After, in milliseconds, or null. Reading
+   * the header belongs here. Deciding whether to obey it belongs to the caller.
+   */
+  retryAfterMs: number | null;
+  /** First bytes of what the receiver answered, for the attempt record. */
+  responseSnippet: string | null;
 }
 
 export interface DelivererOptions {
@@ -47,6 +55,8 @@ export interface DelivererOptions {
   timeoutMs: number;
   /** Bytes of response body read before the rest is discarded. */
   responseLimitBytes?: number;
+  /** Longest wait a receiver can ask for through Retry-After. */
+  retryAfterCapMs?: number;
   connector?: SafeConnectorOptions;
   now?: () => number;
 }
@@ -63,6 +73,7 @@ export function createDeliverer(opts: DelivererOptions): Deliverer {
     pipelining: 0,
   });
   const limit = opts.responseLimitBytes ?? 8 * 1024;
+  const retryAfterCap = opts.retryAfterCapMs ?? 12 * 60 * 60 * 1000;
   const clock = opts.now ?? ((): number => Date.now());
 
   return async (request) => {
@@ -81,24 +92,54 @@ export function createDeliverer(opts: DelivererOptions): Deliverer {
         body: request.body,
       });
 
-      // The body is of no interest, but it has to be drained or the connection
-      // never frees up. A limit means a receiver answering with a gigabyte
-      // cannot make us buffer it.
+      // A bounded read, because what the receiver said is the most useful thing
+      // to have when investigating a failure, and a receiver answering with a
+      // gigabyte must not be able to make us buffer it.
+      let snippet: string | null = null;
       try {
-        await response.body.dump({ limit });
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of response.body) {
+          chunks.push(Buffer.from(chunk as Uint8Array));
+          total += chunks[chunks.length - 1]!.length;
+          if (total >= limit) {
+            break;
+          }
+        }
+        snippet = Buffer.concat(chunks).subarray(0, limit).toString('utf8');
       } catch {
-        // The status is already in hand, and failing to drain changes nothing.
+        // The status is already in hand, and failing to read changes nothing.
+      }
+      // Whatever is left has to go or the connection never frees up.
+      try {
+        await response.body.dump({ limit: 0 });
+      } catch {
+        // Already consumed or already destroyed.
       }
 
+      const retryAfter = response.headers['retry-after'];
       return {
         classification: classifyStatus(response.statusCode),
         status: response.statusCode,
         reason: null,
         durationMs: clock() - startedAt,
+        retryAfterMs: parseRetryAfter(
+          Array.isArray(retryAfter) ? retryAfter[0] : retryAfter,
+          new Date(clock()),
+          retryAfterCap,
+        ),
+        responseSnippet: snippet,
       };
     } catch (error) {
       const { classification, reason } = classifyError(error);
-      return { classification, status: null, reason, durationMs: clock() - startedAt };
+      return {
+        classification,
+        status: null,
+        reason,
+        durationMs: clock() - startedAt,
+        retryAfterMs: null,
+        responseSnippet: null,
+      };
     }
   };
 }

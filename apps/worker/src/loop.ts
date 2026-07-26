@@ -3,7 +3,14 @@ import {
   buildEnvelope,
   DEFAULT_BACKOFF,
   DELIVERY_QUEUE,
+  ensureAttemptPartition,
+  markDead,
+  markDelivered,
+  markFailed,
+  recordAttempt,
+  scheduleNext,
   sign,
+  withTransaction,
   type Deliverer,
   type DeliveryJobPayload,
 } from '@hookrelay/core';
@@ -11,8 +18,9 @@ import type { Pool } from 'pg';
 import type { Job, Queue } from 'steadyq';
 
 export interface DeliveryLogEvent {
-  eventId: string;
-  subscriptionId: string;
+  deliveryId: string;
+  eventId: string | null;
+  subscriptionId: string | null;
   attempt: number;
   action: 'delivered' | 'retried' | 'failed';
   status: number | null;
@@ -41,6 +49,8 @@ export interface TickSummary {
 }
 
 interface TargetRow {
+  event_id: string;
+  subscription_id: string;
   event_type: string;
   event_data: unknown;
   event_created_at: Date;
@@ -53,12 +63,13 @@ const CONCURRENCY = 4;
 
 async function loadTarget(pool: Pool, payload: DeliveryJobPayload): Promise<TargetRow | null> {
   const found = await pool.query<TargetRow>(
-    `SELECT e.type AS event_type, e.data AS event_data, e.created_at AS event_created_at,
-            s.url, s.secret
-       FROM hookrelay_events e
-       JOIN hookrelay_subscriptions s ON s.id = $2
-      WHERE e.id = $1 AND s.status = 'active'`,
-    [payload.eventId, payload.subscriptionId],
+    `SELECT e.id AS event_id, e.type AS event_type, e.data AS event_data,
+            e.created_at AS event_created_at, s.id AS subscription_id, s.url, s.secret
+       FROM hookrelay_deliveries d
+       JOIN hookrelay_events e ON e.id = d.event_id
+       JOIN hookrelay_subscriptions s ON s.id = d.subscription_id
+      WHERE d.id = $1 AND s.status = 'active'`,
+    [payload.deliveryId],
   );
   return found.rows[0] ?? null;
 }
@@ -78,6 +89,10 @@ export async function runOnce(
     return summary;
   }
 
+  // Once per tick, outside any transaction. See recordAttempt for why this cannot
+  // be done by reacting to a missing partition.
+  await ensureAttemptPartition(deps.pool, deps.now());
+
   const random = deps.random ?? Math.random;
   const log = deps.log ?? ((): void => undefined);
   const pending = [...jobs];
@@ -91,8 +106,9 @@ export async function runOnce(
       await deps.queue.fail(job, { reason: 'subscription is gone or inactive' });
       summary.failed += 1;
       log({
-        eventId: payload.eventId,
-        subscriptionId: payload.subscriptionId,
+        deliveryId: payload.deliveryId,
+        eventId: null,
+        subscriptionId: null,
         attempt: job.attempt,
         action: 'failed',
         status: null,
@@ -110,7 +126,7 @@ export async function runOnce(
       data: target.event_data,
     });
     const headers = sign({
-      id: payload.eventId,
+      id: target.event_id,
       timestamp: deps.now(),
       payload: body,
       secrets: [target.secret],
@@ -118,11 +134,54 @@ export async function runOnce(
 
     const outcome = await deps.deliver({ url: target.url, headers, body });
     const reason = outcome.reason ?? `status ${String(outcome.status)}`;
+    const attemptedAt = deps.now();
+
+    // Retry-After only wins when it asks for more patience than our own backoff.
+    // A receiver asking for less does not know how much load we are carrying
+    // towards every other destination.
+    const backoff = backoffMs(job.attempt, { ...DEFAULT_BACKOFF, random });
+    const wait = Math.max(backoff, outcome.retryAfterMs ?? 0);
+    const nextAttemptAt = new Date(attemptedAt.getTime() + wait);
+    const exhausted = job.attempt >= job.maxAttempts;
+
+    // The delivery record is written before the queue operation, on purpose. Dying
+    // between the two leaves a duplicate delivery, which is already the documented
+    // at-least-once contract. The other order would leave a delivery stuck in
+    // pending with no job behind it, which nothing would ever resolve.
+    const transitionInput = {
+      id: payload.deliveryId,
+      attempts: job.attempt,
+      status: outcome.status,
+      error: outcome.reason,
+      now: attemptedAt,
+    };
+    await withTransaction(deps.pool, async (client) => {
+      await recordAttempt(client, {
+        deliveryId: payload.deliveryId,
+        attempt: job.attempt,
+        status: outcome.status,
+        error: outcome.reason,
+        responseSnippet: outcome.responseSnippet,
+        durationMs: outcome.durationMs,
+        attemptedAt,
+      });
+
+      if (outcome.classification === 'success') {
+        await markDelivered(client, transitionInput);
+      } else if (outcome.classification === 'permanent') {
+        await markFailed(client, transitionInput);
+      } else if (exhausted) {
+        await markDead(client, transitionInput);
+      } else {
+        await scheduleNext(client, { ...transitionInput, nextAttemptAt });
+      }
+    });
 
     const record = (action: DeliveryLogEvent['action']): void => {
       log({
-        eventId: payload.eventId,
-        subscriptionId: payload.subscriptionId,
+        deliveryId: payload.deliveryId,
+        eventId: target.event_id,
+        subscriptionId: target.subscription_id,
         attempt: job.attempt,
         action,
         status: outcome.status,
@@ -144,11 +203,7 @@ export async function runOnce(
       return;
     }
 
-    const wait = backoffMs(job.attempt, { ...DEFAULT_BACKOFF, random });
-    const result = await deps.queue.nack(job, {
-      retryAt: new Date(deps.now().getTime() + wait),
-      error: reason,
-    });
+    const result = await deps.queue.nack(job, { retryAt: nextAttemptAt, error: reason });
     if (result === 'failed') {
       summary.failed += 1;
       record('failed');

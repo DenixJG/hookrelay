@@ -14,6 +14,8 @@ describe('migrateCore', () => {
     );
     expect(tables.rows.map((r) => r.table_name)).toEqual([
       'hookrelay_api_keys',
+      'hookrelay_deliveries',
+      'hookrelay_delivery_attempts',
       'hookrelay_events',
       'hookrelay_idempotency',
       'hookrelay_subscriptions',
@@ -74,5 +76,69 @@ describe('migrateCore', () => {
       `SELECT count(*)::int AS n FROM ${db.schema}.hookrelay_tenants WHERE id = 't-path'`,
     );
     expect(found.rows[0]?.n).toBe(1);
+  });
+
+  it('indexes deliveries for the listing and for the dead letter queue', async () => {
+    const indexes = await db.pool.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = $1 AND tablename = 'hookrelay_deliveries' ORDER BY indexname`,
+      [db.schema],
+    );
+    expect(indexes.rows.map((r) => r.indexname)).toEqual([
+      'hookrelay_deliveries_dead',
+      'hookrelay_deliveries_listing',
+      'hookrelay_deliveries_pkey',
+    ]);
+  });
+
+  it('refuses a delivery state outside the allowed set', async () => {
+    await db.pool.query(
+      `INSERT INTO hookrelay_tenants (id, name, created_at) VALUES ('t-state', 'T', now())`,
+    );
+    await db.pool.query(
+      `INSERT INTO hookrelay_events (id, tenant_id, type, data, created_at)
+       VALUES ('11111111-1111-1111-1111-111111111111', 't-state', 'a.b', '{}', now())`,
+    );
+    await db.pool.query(
+      `INSERT INTO hookrelay_subscriptions
+         (id, tenant_id, url, secret, event_types, status, created_at)
+       VALUES ('22222222-2222-2222-2222-222222222222', 't-state', 'https://x.test',
+               'whsec_a', '{}', 'active', now())`,
+    );
+    await expect(
+      db.pool.query(
+        `INSERT INTO hookrelay_deliveries
+           (id, tenant_id, event_id, subscription_id, state, created_at, updated_at)
+         VALUES (gen_random_uuid(), 't-state', '11111111-1111-1111-1111-111111111111',
+                 '22222222-2222-2222-2222-222222222222', 'whatever', now(), now())`,
+      ),
+    ).rejects.toThrow(/state/);
+  });
+
+  it('refuses an attempt that belongs to no delivery', async () => {
+    // The partition has to exist first, otherwise the insert fails for that
+    // reason and the foreign key is never reached.
+    await db.pool.query(
+      `CREATE TABLE hookrelay_delivery_attempts_fk_probe
+         PARTITION OF hookrelay_delivery_attempts
+         FOR VALUES FROM ('2020-01-01') TO ('2020-01-02')`,
+    );
+    await expect(
+      db.pool.query(
+        `INSERT INTO hookrelay_delivery_attempts
+           (delivery_id, attempt, duration_ms, attempted_at)
+         VALUES (gen_random_uuid(), 1, 5, '2020-01-01T12:00:00Z')`,
+      ),
+    ).rejects.toThrow(/foreign key/i);
+  });
+
+  it('refuses an attempt outside every partition range', async () => {
+    await expect(
+      db.pool.query(
+        `INSERT INTO hookrelay_delivery_attempts
+           (delivery_id, attempt, duration_ms, attempted_at)
+         VALUES (gen_random_uuid(), 1, 5, '2031-06-01T12:00:00Z')`,
+      ),
+    ).rejects.toThrow(/no partition/i);
   });
 });
