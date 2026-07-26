@@ -2,12 +2,15 @@ import {
   backoffMs,
   buildEnvelope,
   DEFAULT_BACKOFF,
+  deferSubscriptionJobs,
   DELIVERY_QUEUE,
   ensureAttemptPartition,
   markDead,
   markDelivered,
   markFailed,
   recordAttempt,
+  recordCircuitFailure,
+  recordCircuitSuccess,
   scheduleNext,
   sign,
   withTransaction,
@@ -168,11 +171,34 @@ export async function runOnce(
 
       if (outcome.classification === 'success') {
         await markDelivered(client, transitionInput);
-      } else if (outcome.classification === 'permanent') {
-        await markFailed(client, transitionInput);
-      } else if (exhausted) {
-        await markDead(client, transitionInput);
+        await recordCircuitSuccess(client, {
+          subscriptionId: target.subscription_id,
+          now: attemptedAt,
+        });
       } else {
+        // Both a permanent rejection and a retryable failure count against the
+        // circuit. An endpoint answering 404 to everything is as dead as one timing
+        // out, and hammering it for hours is the thing this prevents.
+        const circuit = await recordCircuitFailure(client, {
+          subscriptionId: target.subscription_id,
+          now: attemptedAt,
+        });
+        if (circuit.kind === 'open') {
+          // One statement over an indexed column, because the partition key already
+          // is the subscription id.
+          await deferSubscriptionJobs(client, {
+            queue: DELIVERY_QUEUE,
+            subscriptionId: target.subscription_id,
+            until: circuit.until,
+          });
+        }
+      }
+
+      if (outcome.classification === 'permanent') {
+        await markFailed(client, transitionInput);
+      } else if (outcome.classification === 'retryable' && exhausted) {
+        await markDead(client, transitionInput);
+      } else if (outcome.classification === 'retryable') {
         await scheduleNext(client, { ...transitionInput, nextAttemptAt });
       }
     });
