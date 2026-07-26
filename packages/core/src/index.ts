@@ -11,3 +11,10 @@ export {
   type SignedHeaders,
 } from './signing.js';
 export { assertPublicAddress, BlockedAddressError, isPublicAddress } from './net/addresses.js';
+export {
+  backoffMs,
+  classifyError,
+  classifyStatus,
+  DEFAULT_BACKOFF,
+  type Classification,
+} from './delivery/policy.js';
