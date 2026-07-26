@@ -25,6 +25,16 @@ Deliveries follow the [Standard Webhooks](https://www.standardwebhooks.com/) spe
 test suite proves it by verifying our signatures with the official library rather than with
 our own verifier.
 
+The claim about the hot table is checked rather than asserted. `apps/bench` churns three
+thousand jobs and shows a VACUUM reclaiming all of it, and then reproduces the documented
+failure mode, a long transaction pinning the MVCC horizon, and shows the same VACUUM
+reclaiming nothing. The only reason the queue does not live in that state is that it never
+holds a transaction open across its work.
+
+```bash
+pnpm --filter @hookrelay/bench bench
+```
+
 ## Components
 
 | Package            | What it is                                                                                                |
@@ -89,6 +99,11 @@ pnpm typecheck
 
 The processes run TypeScript straight from source, with no build step. Only `steadyq` is
 compiled, and only because it gets published.
+
+Because Node strips types rather than transforming them, syntax that generates code is off
+limits: no parameter properties, no enums, no namespaces. `erasableSyntaxOnly` is on, so the
+compiler refuses that syntax instead of letting a process fail at start up while the tests
+pass.
 
 `pnpm install` points `core.hooksPath` at `.githooks`, so commit messages are checked
 against Conventional Commits before they land. CI checks them again on every pull request,

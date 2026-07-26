@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@hookrelay/core": "workspace:*",
+    "@hookrelay/telemetry": "workspace:*",
     "steadyq": "workspace:*"
   },
   "devDependencies": {

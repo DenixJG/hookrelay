@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createQueue } from 'steadyq';
 import {
+  circuitState,
   createSubscription,
   ingestEvent,
   type DeliveryOutcome,
@@ -267,5 +268,72 @@ describe('runOnce', () => {
 
     const left = await db.pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM steadyq_jobs`);
     expect(left.rows[0]?.n).toBe(0);
+  });
+
+  it('counts failures against the subscription circuit and clears them on success', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    const created = await createSubscription(db.pool, {
+      tenantId: 't1',
+      url: 'https://x.example.com/circuit',
+      eventTypes: ['circuit.type'],
+      now,
+    });
+
+    await ingestEvent(
+      { pool: db.pool, queue: queue() },
+      {
+        tenantId: 't1',
+        type: 'circuit.type',
+        data: {},
+        now,
+      },
+    );
+    await runOnce(deps('retryable'), tick);
+    expect((await circuitState(db.pool, created.id))?.consecutiveFailures).toBe(1);
+
+    await db.pool.query(`UPDATE steadyq_jobs SET available_at = $1`, [now]);
+    await runOnce(deps('success'), tick);
+    expect(await circuitState(db.pool, created.id)).toMatchObject({
+      consecutiveFailures: 0,
+      quarantineLevel: 0,
+    });
+  });
+
+  it('opens the circuit after enough failures and defers that subscription jobs', async () => {
+    await db.pool.query(`DELETE FROM steadyq_jobs`);
+    const created = await createSubscription(db.pool, {
+      tenantId: 't1',
+      url: 'https://x.example.com/opens',
+      eventTypes: ['opens.type'],
+      now,
+    });
+    // Nine failures already on the record, so the next one opens it.
+    await db.pool.query(
+      `UPDATE hookrelay_subscriptions SET consecutive_failures = 9 WHERE id = $1`,
+      [created.id],
+    );
+
+    await ingestEvent(
+      { pool: db.pool, queue: queue() },
+      {
+        tenantId: 't1',
+        type: 'opens.type',
+        data: {},
+        now,
+      },
+    );
+    await runOnce(deps('retryable'), tick);
+
+    const state = await circuitState(db.pool, created.id);
+    expect(state?.quarantineLevel).toBe(1);
+    expect(state?.quarantinedUntil).not.toBeNull();
+
+    // The job of that subscription is pushed past the quarantine, not merely
+    // rescheduled by the backoff.
+    const job = await db.pool.query<{ available_at: Date }>(
+      `SELECT available_at FROM steadyq_jobs WHERE partition_key = $1`,
+      [created.id],
+    );
+    expect(job.rows[0]!.available_at.getTime()).toBe(state!.quarantinedUntil!.getTime());
   });
 });

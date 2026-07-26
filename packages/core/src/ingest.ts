@@ -10,6 +10,12 @@ export const DELIVERY_QUEUE = 'deliveries';
 export interface DeliveryJobPayload {
   deliveryId: string;
   tenantId: string;
+  /**
+   * W3C traceparent, carried across the queue so the delivery span can hang off the
+   * ingest span. Opaque here on purpose: core never interprets it, which is what
+   * keeps the domain free of any telemetry dependency.
+   */
+  traceparent?: string;
 }
 
 export interface IngestDeps {
@@ -19,7 +25,7 @@ export interface IngestDeps {
 
 export async function ingestEvent(
   deps: IngestDeps,
-  input: { tenantId: string; type: string; data: unknown; now: Date },
+  input: { tenantId: string; type: string; data: unknown; now: Date; traceparent?: string },
 ): Promise<{ eventId: string; enqueued: number }> {
   const eventId = randomUUID();
 
@@ -51,6 +57,7 @@ export async function ingestEvent(
         payload: {
           deliveryId: delivery.id,
           tenantId: input.tenantId,
+          ...(input.traceparent === undefined ? {} : { traceparent: input.traceparent }),
         } satisfies DeliveryJobPayload,
         // The delivery id is already unique per event and subscription, so it is
         // the dedupe key with nothing to concatenate.

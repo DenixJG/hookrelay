@@ -1,7 +1,7 @@
 export { loadConfig, type Config, type LogLevel } from './config.ts';
 export { createPool, withTransaction } from './db.ts';
 export { migrateCore } from './migrate.ts';
-export { CORE_DDL } from './schema.ts';
+export { CORE_MIGRATIONS } from './schema.ts';
 export {
   buildEnvelope,
   generateSecret,
@@ -70,3 +70,23 @@ export {
   type TransitionInput,
 } from './deliveries.ts';
 export { parseRetryAfter } from './delivery/retry-after.ts';
+export {
+  circuitState,
+  DEFAULT_CIRCUIT,
+  deferSubscriptionJobs,
+  recordCircuitFailure,
+  recordCircuitSuccess,
+  type CircuitAction,
+  type CircuitConfig,
+  type CircuitState,
+} from './circuit.ts';
+export {
+  deliveryBacklog,
+  deliveryLatency,
+  subscriptionHealth,
+  tableHealth,
+  type DeliveryBacklog,
+  type LatencySummary,
+  type SubscriptionHealth,
+  type TableHealth,
+} from './metrics.ts';

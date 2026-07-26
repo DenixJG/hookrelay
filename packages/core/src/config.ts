@@ -14,6 +14,7 @@ export interface Config {
   unsafeAllowLocalTargets: boolean;
   deliveryTimeoutMs: number;
   maxEventBytes: number;
+  metricsPort: number;
 }
 
 function requireString(env: NodeJS.ProcessEnv, name: string): string {
@@ -59,5 +60,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     unsafeAllowLocalTargets: env.UNSAFE_ALLOW_LOCAL_TARGETS === 'true',
     deliveryTimeoutMs: optionalInteger(env, 'DELIVERY_TIMEOUT_MS', 10_000, 1, 600_000),
     maxEventBytes: optionalInteger(env, 'MAX_EVENT_BYTES', 262_144, 1, 10_485_760),
+    metricsPort: optionalInteger(env, 'METRICS_PORT', 9464, 1, 65_535),
   };
 }

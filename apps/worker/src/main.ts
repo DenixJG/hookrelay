@@ -1,4 +1,11 @@
-import { createDeliverer, createPool, loadConfig, migrateCore } from '@hookrelay/core';
+import {
+  createDeliverer,
+  createPool,
+  DELIVERY_QUEUE,
+  loadConfig,
+  migrateCore,
+} from '@hookrelay/core';
+import { startMetrics, startTracing } from '@hookrelay/telemetry';
 import { createQueue } from 'steadyq';
 import { runOnce, type DeliveryLogEvent } from './loop.ts';
 
@@ -17,9 +24,21 @@ if (config.unsafeAllowLocalTargets) {
 const pool = createPool(config);
 await migrateCore(pool);
 
+const tracing = startTracing({ serviceName: 'hookrelay-worker' });
+
+const queue = createQueue({ pool });
+
+const metrics = startMetrics({
+  pool,
+  queue,
+  queueName: DELIVERY_QUEUE,
+  serviceName: 'hookrelay-worker',
+  port: config.metricsPort,
+});
+
 const deps = {
   pool,
-  queue: createQueue({ pool }),
+  queue,
   deliver: createDeliverer({
     allowHttp: config.unsafeAllowLocalTargets,
     timeoutMs: config.deliveryTimeoutMs,
@@ -29,6 +48,7 @@ const deps = {
     connector: config.unsafeAllowLocalTargets ? { assertAddress: () => undefined } : {},
   }),
   now: (): Date => new Date(),
+  tracing,
   log: (event: DeliveryLogEvent): void => {
     process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
   },
@@ -52,4 +72,6 @@ while (running) {
   }
 }
 
+await metrics.shutdown();
+await tracing.shutdown();
 await pool.end();

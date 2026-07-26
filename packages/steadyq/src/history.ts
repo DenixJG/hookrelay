@@ -12,12 +12,21 @@ export function partitionNameFor(date: Date): string {
   return `steadyq_history_${day}`;
 }
 
+/** Postgres raises duplicate_table when two sessions create the same table at once. */
+const DUPLICATE_TABLE = '42P07';
+
 /**
  * Daily partitions are created on demand rather than by a scheduled job, so the
  * library works with nothing running around it.
  *
  * The bounds are interpolated because Postgres takes no parameter in a
  * FOR VALUES clause. They come from a Date, not from anything a caller wrote.
+ *
+ * IF NOT EXISTS is not atomic against a concurrent create: two sessions can both pass
+ * the existence check and one of them gets duplicate_table. Several workers finishing
+ * their first job of the day at the same moment is exactly that situation, so the error
+ * is treated as success. Somebody else made the partition, which is all this function
+ * was asking for.
  */
 export async function ensureHistoryPartition(
   pool: Pool,
@@ -31,11 +40,17 @@ export async function ensureHistoryPartition(
   const to = new Date(from.getTime() + 24 * 60 * 60 * 1000);
   const name = partitionNameFor(from);
 
-  await pool.query(
-    `CREATE TABLE IF NOT EXISTS ${schema}.${name}
-       PARTITION OF ${schema}.steadyq_history
-       FOR VALUES FROM ('${from.toISOString()}') TO ('${to.toISOString()}')`,
-  );
+  try {
+    await pool.query(
+      `CREATE TABLE IF NOT EXISTS ${schema}.${name}
+         PARTITION OF ${schema}.steadyq_history
+         FOR VALUES FROM ('${from.toISOString()}') TO ('${to.toISOString()}')`,
+    );
+  } catch (error) {
+    if ((error as { code?: string }).code !== DUPLICATE_TABLE) {
+      throw error;
+    }
+  }
 }
 
 /**

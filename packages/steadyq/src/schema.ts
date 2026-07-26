@@ -49,7 +49,21 @@ CREATE TABLE IF NOT EXISTS ${schema}.steadyq_history (
 `;
 }
 
+function v2(schema: string): string {
+  assertSchemaName(schema);
+  return `
+-- Ordered claiming asks whether a partition already has a job in flight. Without
+-- this index that question scans the table on every claim.
+CREATE INDEX IF NOT EXISTS steadyq_jobs_partition
+    ON ${schema}.steadyq_jobs (queue, partition_key)
+    WHERE partition_key IS NOT NULL;
+`;
+}
+
 export const MIGRATIONS: ReadonlyArray<{
   version: number;
   sql: (schema: string) => string;
-}> = [{ version: 1, sql: v1 }];
+}> = [
+  { version: 1, sql: v1 },
+  { version: 2, sql: v2 },
+];

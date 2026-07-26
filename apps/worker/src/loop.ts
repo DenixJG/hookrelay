@@ -2,18 +2,22 @@ import {
   backoffMs,
   buildEnvelope,
   DEFAULT_BACKOFF,
+  deferSubscriptionJobs,
   DELIVERY_QUEUE,
   ensureAttemptPartition,
   markDead,
   markDelivered,
   markFailed,
   recordAttempt,
+  recordCircuitFailure,
+  recordCircuitSuccess,
   scheduleNext,
   sign,
   withTransaction,
   type Deliverer,
   type DeliveryJobPayload,
 } from '@hookrelay/core';
+import { withRemoteParent, type TracingHandle } from '@hookrelay/telemetry';
 import type { Pool } from 'pg';
 import type { Job, Queue } from 'steadyq';
 
@@ -39,6 +43,8 @@ export interface WorkerDeps {
    * retrying is impossible to debug from the outside.
    */
   log?: (event: DeliveryLogEvent) => void;
+  /** When present, each delivery runs in a span hanging off the ingest trace. */
+  tracing?: TracingHandle;
 }
 
 export interface TickSummary {
@@ -132,7 +138,19 @@ export async function runOnce(
       secrets: [target.secret],
     });
 
-    const outcome = await deps.deliver({ url: target.url, headers, body });
+    const outcome =
+      deps.tracing === undefined
+        ? await deps.deliver({ url: target.url, headers, body })
+        : await withRemoteParent(
+            deps.tracing.tracer,
+            payload.traceparent,
+            'hookrelay.deliver',
+            async (span) => {
+              span.setAttribute('hookrelay.delivery_id', payload.deliveryId);
+              span.setAttribute('hookrelay.subscription_id', target.subscription_id);
+              return deps.deliver({ url: target.url, headers, body });
+            },
+          );
     const reason = outcome.reason ?? `status ${String(outcome.status)}`;
     const attemptedAt = deps.now();
 
@@ -168,11 +186,34 @@ export async function runOnce(
 
       if (outcome.classification === 'success') {
         await markDelivered(client, transitionInput);
-      } else if (outcome.classification === 'permanent') {
-        await markFailed(client, transitionInput);
-      } else if (exhausted) {
-        await markDead(client, transitionInput);
+        await recordCircuitSuccess(client, {
+          subscriptionId: target.subscription_id,
+          now: attemptedAt,
+        });
       } else {
+        // Both a permanent rejection and a retryable failure count against the
+        // circuit. An endpoint answering 404 to everything is as dead as one timing
+        // out, and hammering it for hours is the thing this prevents.
+        const circuit = await recordCircuitFailure(client, {
+          subscriptionId: target.subscription_id,
+          now: attemptedAt,
+        });
+        if (circuit.kind === 'open') {
+          // One statement over an indexed column, because the partition key already
+          // is the subscription id.
+          await deferSubscriptionJobs(client, {
+            queue: DELIVERY_QUEUE,
+            subscriptionId: target.subscription_id,
+            until: circuit.until,
+          });
+        }
+      }
+
+      if (outcome.classification === 'permanent') {
+        await markFailed(client, transitionInput);
+      } else if (outcome.classification === 'retryable' && exhausted) {
+        await markDead(client, transitionInput);
+      } else if (outcome.classification === 'retryable') {
         await scheduleNext(client, { ...transitionInput, nextAttemptAt });
       }
     });
