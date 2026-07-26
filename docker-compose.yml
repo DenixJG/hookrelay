@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:17-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: steadyq
       POSTGRES_DB: steadyq
@@ -25,6 +26,11 @@ services:
       UNSAFE_ALLOW_LOCAL_TARGETS: 'true'
     ports:
       - '3000:3000'
+    # depends_on only orders the first start. Nothing brings a process back after it
+    # exits, and until this line existed a worker that died on a database blip stayed
+    # dead. The processes retry on their own now; this is the layer under that, for
+    # whatever kills them outright.
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
@@ -36,6 +42,7 @@ services:
       DATABASE_URL: postgres://postgres:steadyq@postgres:5432/steadyq
       LOG_LEVEL: info
       UNSAFE_ALLOW_LOCAL_TARGETS: 'true'
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy

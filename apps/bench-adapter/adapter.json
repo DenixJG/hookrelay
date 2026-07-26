@@ -1,10 +1,12 @@
 {
   "system": "steadyq",
-  "language": "javascript",
-  "database": "steadyq_bench",
+  "display_name": "steadyq (Node)",
+  "db_name": "steadyq_bench",
   "event_tables": ["public.steadyq_jobs"],
-  "extensions": [],
-  "scenario": "long_horizon",
-  "command": ["node", "apps/bench-adapter/src/main.ts"],
-  "notes": "Durable job queue on plain PostgreSQL. No extensions. Finished jobs leave the hot table and land in a day partitioned history, so the working set stays bounded by construction."
+  "event_indexes": [
+    "public.steadyq_jobs_claim",
+    "public.steadyq_jobs_dedupe",
+    "public.steadyq_jobs_partition"
+  ],
+  "extensions": []
 }

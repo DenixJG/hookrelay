@@ -89,7 +89,7 @@ The third row is the documented failure mode, reproduced on purpose as a control
 only ever passes is not evidence, and the only reason this queue does not live in that state is
 the second of the two rules above.
 
-**Tests.** 281 tests across eight packages against real PostgreSQL through Testcontainers, on a
+**Tests.** 311 tests across eight packages against real PostgreSQL through Testcontainers, on a
 matrix of Node 22 and 24 by Postgres 15, 16 and 17. Every timestamp comes from an injected
 clock, in JavaScript and in SQL, so there is not one `sleep` in the suite.
 
@@ -98,12 +98,22 @@ eight workers claim 200 jobs 684 times. Removing the lease fence lets a stalled 
 another worker's job. Removing any one of the three mechanisms behind per partition ordering
 makes the ordering test fail.
 
-**What has not been measured.** The comparison against pg-boss, river, pgmq and oban has not
-been run. The adapter for the third party harness works against a live database, and on a laptop
-it reports pickup latency around 12 ms at p50 and 31 ms at p99 at 300 jobs per second with three
-workers, but that is a smoke test and not a benchmark. It has not been offered upstream yet. When
-the comparison is run the result gets published whichever way it goes. See
-[ADR 8](docs/adr/0008-benchmark-methodology.md).
+**The third party harness.** The five chaos scenarios of the
+[long-horizon queue benchmark](https://github.com/hardbyte/postgresql-job-queue-benchmarking)
+have been run with steadyq against pg-boss and river, all three on one machine, same pinned
+Postgres 18.3, same session. steadyq held the offered 800 jobs/s through every cell with pickup
+p99 between 15 and 46 ms and its ready depth at zero.
+
+Read [the run](docs/bench/2026-07-27-same-box-run.md) rather than that sentence. It says what the
+numbers do not support, why two cells were thrown away and re-run, which three defects in the
+harness had to be fixed before a crash could be measured at all, and why the pickup latency
+column compares integration choices before it compares engines.
+
+**What has not been measured.** The four sustained-pressure scenarios, which is where the
+bounded hot table would be tested over hours rather than minutes: upstream runs them for 130 to
+370 minutes per system. And pgmq, the system closest to steadyq in contract, because its
+extension needs a different Postgres image. So steadyq has not yet been compared against its own
+contract class. See [ADR 8](docs/adr/0008-benchmark-methodology.md).
 
 ## Running it
 

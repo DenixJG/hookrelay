@@ -1,7 +1,7 @@
 /**
- * The lines the harness reads on stdout. One descriptor at launch, then one JSON sample
- * per line. Logs go to stderr, because anything printed to stdout that is not a sample
- * corrupts the run.
+ * The lines the harness reads on stdout. One descriptor at launch, then one JSON object
+ * per metric per tick. Logs go to stderr, because anything printed to stdout that is not
+ * a record corrupts the run.
  */
 
 export interface Descriptor {
@@ -15,6 +15,10 @@ export interface Descriptor {
   started_at: string;
 }
 
+/**
+ * The harness checks this against the static manifest and fails the run on drift, so the
+ * tables and extensions here have to be a superset of adapter.json.
+ */
 export function buildDescriptor(opts: {
   system: string;
   eventTables: string[];
@@ -47,20 +51,27 @@ export interface Sample {
   window_s: number;
 }
 
+export interface Metric {
+  metric: string;
+  value: number | null;
+  /**
+   * The window the value describes. Thirty for the rolling latency percentiles, the
+   * sample period for the rates, and zero for queue depth, which is a reading rather than
+   * an average. The harness lays these on a shared timebase, so a rate labelled with the
+   * wrong window is a wrong number and not a cosmetic slip.
+   */
+  windowSeconds: number;
+}
+
 /**
  * A metric with nothing behind it is left out rather than sent as zero. A claim p99 of
  * zero would read as instant pickup, and a plot built on that is worse than a gap.
  */
-export function buildSamples(opts: {
-  system: string;
-  at: Date;
-  windowSeconds: number;
-  metrics: Record<string, number | null>;
-}): Sample[] {
+export function buildSamples(opts: { system: string; at: Date; metrics: Metric[] }): Sample[] {
   const t = opts.at.toISOString();
   const out: Sample[] = [];
 
-  for (const [metric, value] of Object.entries(opts.metrics)) {
+  for (const { metric, value, windowSeconds } of opts.metrics) {
     if (value === null || !Number.isFinite(value)) {
       continue;
     }
@@ -72,7 +83,7 @@ export function buildSamples(opts: {
       subject: '',
       metric,
       value,
-      window_s: opts.windowSeconds,
+      window_s: windowSeconds,
     });
   }
 
