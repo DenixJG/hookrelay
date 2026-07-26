@@ -20,6 +20,29 @@ describe('RollingHistogram', () => {
     expect(h.percentile(99, 0)).toBeLessThan(995);
   });
 
+  it('answers several percentiles in one pass with the same values as one at a time', () => {
+    const h = new RollingHistogram(30, 0);
+    for (let i = 1; i <= 1000; i += 1) {
+      h.record(i, 0);
+    }
+
+    expect(h.percentiles([50, 95, 99], 0)).toEqual([
+      h.percentile(50, 0),
+      h.percentile(95, 0),
+      h.percentile(99, 0),
+    ]);
+  });
+
+  it('returns percentiles in the order asked for, not in sorted order', () => {
+    const h = new RollingHistogram(30, 0);
+    for (let i = 1; i <= 1000; i += 1) {
+      h.record(i, 0);
+    }
+
+    const [p99, p50] = h.percentiles([99, 50], 0);
+    expect(p99).toBeGreaterThan(p50!);
+  });
+
   it('keeps memory flat across a million observations', () => {
     const h = new RollingHistogram(30, 0);
     const before = h.bytes;

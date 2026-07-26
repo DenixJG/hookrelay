@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildDescriptor, buildSamples, writeLines } from '../src/samples.ts';
+import { buildDescriptor, buildSamples, writeLines, type Metric } from '../src/samples.ts';
 
 const at = new Date('2026-07-26T10:00:30.000Z');
+
+function metric(name: string, value: number | null, windowSeconds = 30): Metric {
+  return { metric: name, value, windowSeconds };
+}
 
 describe('buildDescriptor', () => {
   it('carries every field the harness reads', () => {
@@ -44,8 +48,7 @@ describe('buildSamples', () => {
     const samples = buildSamples({
       system: 'steadyq',
       at,
-      windowSeconds: 30,
-      metrics: { claim_p99_ms: 4.2, queue_depth: 17 },
+      metrics: [metric('claim_p99_ms', 4.2), metric('queue_depth', 17, 0)],
     });
 
     expect(samples).toHaveLength(2);
@@ -61,14 +64,34 @@ describe('buildSamples', () => {
     });
   });
 
+  it('labels each metric with its own window', () => {
+    // The contract gives the rolling percentiles a thirty second window, the rates the
+    // sample period, and queue depth none at all because it is a reading. Sending one
+    // window for all of them mislabels two thirds of the data.
+    const samples = buildSamples({
+      system: 'steadyq',
+      at,
+      metrics: [
+        metric('claim_p99_ms', 4.2, 30),
+        metric('enqueue_rate', 800, 5),
+        metric('queue_depth', 17, 0),
+      ],
+    });
+
+    expect(samples.map((s) => [s.metric, s.window_s])).toEqual([
+      ['claim_p99_ms', 30],
+      ['enqueue_rate', 5],
+      ['queue_depth', 0],
+    ]);
+  });
+
   it('leaves out a metric with nothing behind it instead of sending zero', () => {
     // A claim p99 of zero reads as instant pickup, and a plot built on that is worse
     // than a gap in the line.
     const samples = buildSamples({
       system: 'steadyq',
       at,
-      windowSeconds: 30,
-      metrics: { claim_p99_ms: null, queue_depth: 0 },
+      metrics: [metric('claim_p99_ms', null), metric('queue_depth', 0, 0)],
     });
 
     expect(samples.map((s) => s.metric)).toEqual(['queue_depth']);
@@ -78,8 +101,7 @@ describe('buildSamples', () => {
     const samples = buildSamples({
       system: 'steadyq',
       at,
-      windowSeconds: 30,
-      metrics: { a: Number.NaN, b: Number.POSITIVE_INFINITY, c: 1 },
+      metrics: [metric('a', Number.NaN), metric('b', Number.POSITIVE_INFINITY), metric('c', 1)],
     });
     expect(samples.map((s) => s.metric)).toEqual(['c']);
   });
@@ -89,7 +111,7 @@ describe('writeLines', () => {
   it('writes one json object per line, which is the whole contract', () => {
     const written: string[] = [];
     writeLines(
-      buildSamples({ system: 's', at, windowSeconds: 30, metrics: { a: 1, b: 2 } }),
+      buildSamples({ system: 's', at, metrics: [metric('a', 1), metric('b', 2)] }),
       (line) => written.push(line),
     );
 

@@ -30,6 +30,8 @@ function valueOf(bucket: number): number {
 export class RollingHistogram {
   private readonly slots: Int32Array[];
   private readonly totals: Int32Array;
+  /** Scratch space for merging the window. Allocated once, never grown. */
+  private readonly merged: Int32Array;
   private current = 0;
   private currentSecond: number;
 
@@ -48,6 +50,7 @@ export class RollingHistogram {
     this.windowSeconds = windowSeconds;
     this.slots = Array.from({ length: windowSeconds }, () => new Int32Array(BUCKETS));
     this.totals = new Int32Array(windowSeconds);
+    this.merged = new Int32Array(BUCKETS);
     this.currentSecond = Math.floor(nowMs / 1000);
   }
 
@@ -64,6 +67,17 @@ export class RollingHistogram {
 
   /** Returns null when the window holds nothing, rather than a made up zero. */
   percentile(p: number, nowMs: number): number | null {
+    return this.percentiles([p], nowMs)[0] ?? null;
+  }
+
+  /**
+   * Several percentiles in one pass over the window.
+   *
+   * Every tick wants p50, p95 and p99 together. Asking one at a time re-walked twenty one
+   * thousand buckets across thirty slots for each of them, and the adapter's own cost
+   * lands inside the measurement.
+   */
+  percentiles(ps: number[], nowMs: number): Array<number | null> {
     this.rotate(nowMs);
 
     let samples = 0;
@@ -71,25 +85,39 @@ export class RollingHistogram {
       samples += total;
     }
     if (samples === 0) {
-      return null;
+      return ps.map(() => null);
     }
 
-    const target = Math.ceil((p / 100) * samples);
-    let seen = 0;
-    for (let bucket = 0; bucket < BUCKETS; bucket += 1) {
-      for (const slot of this.slots) {
-        seen += slot[bucket] ?? 0;
-      }
-      if (seen >= target) {
-        // Three significant figures, which is what the contract asks for.
-        return Number(valueOf(bucket).toPrecision(3));
+    this.merged.fill(0);
+    for (const slot of this.slots) {
+      for (let bucket = 0; bucket < BUCKETS; bucket += 1) {
+        const count = slot[bucket] ?? 0;
+        if (count !== 0) {
+          this.merged[bucket] = (this.merged[bucket] ?? 0) + count;
+        }
       }
     }
-    return null;
+
+    // Ascending targets, so one walk of the merged buckets answers all of them.
+    const order = ps.map((p, index) => ({ p, index })).sort((a, b) => a.p - b.p);
+    const out: Array<number | null> = ps.map(() => null);
+    let next = 0;
+    let seen = 0;
+
+    for (let bucket = 0; bucket < BUCKETS && next < order.length; bucket += 1) {
+      seen += this.merged[bucket] ?? 0;
+      while (next < order.length && seen >= Math.ceil((order[next]!.p / 100) * samples)) {
+        // Three significant figures, which is what the contract asks for.
+        out[order[next]!.index] = Number(valueOf(bucket).toPrecision(3));
+        next += 1;
+      }
+    }
+
+    return out;
   }
 
   get bytes(): number {
-    return this.slots.length * BUCKETS * 4 + this.totals.byteLength;
+    return this.slots.length * BUCKETS * 4 + this.totals.byteLength + this.merged.byteLength;
   }
 
   private rotate(nowMs: number): void {
