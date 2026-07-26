@@ -28,3 +28,12 @@ export {
   type DeliveryRequest,
   type DelivererOptions,
 } from './net/deliver.js';
+export { createApiKey, resolveApiKey } from './apikeys.js';
+export {
+  createSubscription,
+  listSubscriptions,
+  subscriptionsForEvent,
+  type CreatedSubscription,
+  type DeliveryTarget,
+  type Subscription,
+} from './subscriptions.js';
