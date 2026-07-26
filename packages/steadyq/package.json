@@ -1,0 +1,64 @@
+{
+  "name": "steadyq",
+  "version": "0.1.0",
+  "description": "Durable job queue on PostgreSQL with a bounded hot table",
+  "license": "MIT",
+  "author": "Rafael Popescu",
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "queue",
+    "job-queue",
+    "worker",
+    "skip-locked",
+    "outbox"
+  ],
+  "homepage": "https://github.com/DenixJG/hookrelay/tree/main/packages/steadyq#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DenixJG/hookrelay.git",
+    "directory": "packages/steadyq"
+  },
+  "bugs": {
+    "url": "https://github.com/DenixJG/hookrelay/issues"
+  },
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "prepack": "pnpm run build",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "pg": ">=8.11"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^12.0.4",
+    "@types/pg": "^8.20.0",
+    "pg": "^8.22.0",
+    "testcontainers": "^12.0.4",
+    "vitest": "^4.1.10"
+  }
+}

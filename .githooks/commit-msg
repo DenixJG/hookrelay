@@ -1,0 +1,4 @@
+#!/bin/sh
+# Rejects a commit message that does not follow Conventional Commits.
+# Enabled by the prepare script, which points core.hooksPath at this directory.
+exec pnpm exec commitlint --edit "$1"
