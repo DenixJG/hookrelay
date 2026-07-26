@@ -1,0 +1,28 @@
+{
+  "name": "@hookrelay/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/type-provider-typebox": "^6.1.0",
+    "@hookrelay/core": "workspace:*",
+    "@sinclair/typebox": "^0.34.52",
+    "fastify": "^5.10.0",
+    "steadyq": "workspace:*"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^12.0.4",
+    "@types/pg": "^8.20.0",
+    "pg": "^8.22.0",
+    "testcontainers": "^12.0.4",
+    "vitest": "^4.1.10"
+  }
+}

@@ -17,6 +17,13 @@ export default tseslint.config(
     },
   },
   {
+    // Fastify's typed plugin contract is an async function, so a plugin that only
+    // registers routes has nothing to await. The signature is imposed from
+    // outside, not a mistake in the plugin.
+    files: ['apps/*/src/routes/*.ts'],
+    rules: { '@typescript-eslint/require-await': 'off' },
+  },
+  {
     // The whole point of steadyq is that it does not know about hookrelay.
     // If this rule ever needs an exception, the extraction was a fiction.
     files: ['packages/steadyq/**/*.ts'],
