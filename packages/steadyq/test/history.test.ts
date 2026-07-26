@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { dropHistoryBefore, ensureHistoryPartition, partitionNameFor } from '../src/history.js';
-import { setupDatabase } from './helpers/db.js';
+import { dropHistoryBefore, ensureHistoryPartition, partitionNameFor } from '../src/history.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('history partitions', () => {
   const db = setupDatabase();

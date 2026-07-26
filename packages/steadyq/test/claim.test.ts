@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { createQueue } from '../src/index.js';
-import type { Job } from '../src/index.js';
-import { setupDatabase } from './helpers/db.js';
+import { createQueue } from '../src/index.ts';
+import type { Job } from '../src/index.ts';
+import { setupDatabase } from './helpers/db.ts';
 
 describe('claim', () => {
   const db = setupDatabase();

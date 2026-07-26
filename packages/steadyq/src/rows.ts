@@ -1,4 +1,4 @@
-import type { Job } from './types.js';
+import type { Job } from './types.ts';
 
 export interface JobRow {
   id: string;

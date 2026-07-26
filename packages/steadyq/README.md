@@ -89,6 +89,28 @@ The conflict is resolved with `ON CONFLICT DO NOTHING` and a read, not `DO UPDAT
 update would write a new tuple version on every duplicate, and keeping dead tuples out of
 the hot table is the point.
 
+## Enqueueing inside your own transaction
+
+Pass a `PoolClient` as `executor` and the insert joins the transaction you already have
+open. That is what makes the outbox pattern possible: the row saying the work exists and
+the job that performs it either both land or neither does.
+
+```ts
+const client = await pool.connect();
+try {
+  await client.query('BEGIN');
+  await recordTheThing(client);
+  await q.enqueue('deliveries', { thing: id }, { executor: client });
+  await client.query('COMMIT');
+} finally {
+  client.release();
+}
+```
+
+`claim`, `ack`, `nack`, `fail` and `extendLease` take no executor on purpose. Holding a
+caller transaction open around those is what pins the MVCC horizon and causes the bloat
+this library is shaped to avoid.
+
 ## Retention
 
 Completed and failed jobs go to `steadyq_history`, which is partitioned by day. Partitions

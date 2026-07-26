@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { assertSchemaName } from './identifiers.js';
+import { assertSchemaName } from './identifiers.ts';
 
 const PARTITION_SUFFIX = /^steadyq_history_(\d{4})_(\d{2})_(\d{2})$/;
 

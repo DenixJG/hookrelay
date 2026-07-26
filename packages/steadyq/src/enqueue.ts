@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import type { EnqueueOptions, EnqueueResult } from './types.js';
+import type { EnqueueOptions, EnqueueResult, ExecutorOption, Queryable } from './types.ts';
 
 export interface EnqueueContext {
   pool: Pool;
@@ -20,8 +20,9 @@ export async function enqueue(
   ctx: EnqueueContext,
   queue: string,
   payload: unknown,
-  opts: EnqueueOptions = {},
+  opts: EnqueueOptions & ExecutorOption = {},
 ): Promise<EnqueueResult> {
+  const db: Queryable = opts.executor ?? ctx.pool;
   const dedupeKey = opts.dedupeKey ?? null;
 
   for (let attempt = 0; attempt < DEDUPE_RETRIES; attempt += 1) {
@@ -31,7 +32,7 @@ export async function enqueue(
     // write a new tuple version on every duplicate, and keeping dead tuples out
     // of the hot table is the point of this design. The cost is a second read
     // on the duplicate path, which is the rare one.
-    const inserted = await ctx.pool.query<{ id: string }>(
+    const inserted = await db.query<{ id: string }>(
       `INSERT INTO ${ctx.schema}.steadyq_jobs
          (queue, payload, max_attempts, available_at, partition_key, dedupe_key, enqueued_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -53,7 +54,7 @@ export async function enqueue(
       return { id: row.id, deduped: false };
     }
 
-    const existing = await ctx.pool.query<{ id: string }>(
+    const existing = await db.query<{ id: string }>(
       `SELECT id FROM ${ctx.schema}.steadyq_jobs WHERE queue = $1 AND dedupe_key = $2`,
       [queue, dedupeKey],
     );
@@ -93,10 +94,13 @@ export async function enqueueBatch(
   ctx: EnqueueContext,
   queue: string,
   items: readonly BatchItem[],
+  opts: ExecutorOption = {},
 ): Promise<BatchResult> {
   if (items.length === 0) {
     return { ids: [], deduped: 0 };
   }
+
+  const db: Queryable = opts.executor ?? ctx.pool;
 
   const now = ctx.now();
   const values: unknown[] = [queue];
@@ -116,7 +120,7 @@ export async function enqueueBatch(
     );
   });
 
-  const inserted = await ctx.pool.query<{ id: string }>(
+  const inserted = await db.query<{ id: string }>(
     `INSERT INTO ${ctx.schema}.steadyq_jobs
        (queue, payload, max_attempts, available_at, partition_key, dedupe_key, enqueued_at)
      SELECT $1, payload, max_attempts, available_at, partition_key, dedupe_key, enqueued_at

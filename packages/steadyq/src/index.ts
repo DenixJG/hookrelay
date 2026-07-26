@@ -1,8 +1,16 @@
-export { createQueue, type Queue } from './queue.js';
-export { migrate, type MigrateOptions } from './migrate.js';
-export { dropHistoryBefore, ensureHistoryPartition, partitionNameFor } from './history.js';
-export type { ClaimOptions } from './claim.js';
-export type { FailOptions, NackOptions, NackOutcome } from './complete.js';
-export type { BatchItem, BatchResult } from './enqueue.js';
-export type { QueueStats } from './stats.js';
-export type { EnqueueOptions, EnqueueResult, Job, QueueOptions } from './types.js';
+export { createQueue, type Queue } from './queue.ts';
+export { assertSchemaName } from './identifiers.ts';
+export { migrate, type MigrateOptions } from './migrate.ts';
+export { dropHistoryBefore, ensureHistoryPartition, partitionNameFor } from './history.ts';
+export type { ClaimOptions } from './claim.ts';
+export type { FailOptions, NackOptions, NackOutcome } from './complete.ts';
+export type { BatchItem, BatchResult } from './enqueue.ts';
+export type { QueueStats } from './stats.ts';
+export type {
+  EnqueueOptions,
+  EnqueueResult,
+  ExecutorOption,
+  Job,
+  Queryable,
+  QueueOptions,
+} from './types.ts';

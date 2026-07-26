@@ -1,6 +1,6 @@
 import { afterAll, beforeAll } from 'vitest';
 import { Pool } from 'pg';
-import { migrate } from '../../src/migrate.js';
+import { migrate } from '../../src/migrate.ts';
 
 let counter = 0;
 

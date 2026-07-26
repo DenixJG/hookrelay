@@ -11,3 +11,31 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  api:
+    build: .
+    command: ['pnpm', '--filter', '@hookrelay/api', 'start']
+    environment:
+      DATABASE_URL: postgres://postgres:steadyq@postgres:5432/steadyq
+      PORT: '3000'
+      LOG_LEVEL: info
+      # Delivery targets inside this compose network are private addresses, so a
+      # local run needs this. It prints a warning on start, and it must never be
+      # set anywhere real.
+      UNSAFE_ALLOW_LOCAL_TARGETS: 'true'
+    ports:
+      - '3000:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ['pnpm', '--filter', '@hookrelay/worker', 'start']
+    environment:
+      DATABASE_URL: postgres://postgres:steadyq@postgres:5432/steadyq
+      LOG_LEVEL: info
+      UNSAFE_ALLOW_LOCAL_TARGETS: 'true'
+    depends_on:
+      postgres:
+        condition: service_healthy

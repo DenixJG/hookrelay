@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
-import { assertSchemaName } from './identifiers.js';
-import { MIGRATIONS } from './schema.js';
+import { assertSchemaName } from './identifiers.ts';
+import { MIGRATIONS } from './schema.ts';
 
 export interface MigrateOptions {
   schema?: string;

@@ -1,4 +1,4 @@
-import { assertSchemaName } from './identifiers.js';
+import { assertSchemaName } from './identifiers.ts';
 
 function v1(schema: string): string {
   assertSchemaName(schema);
