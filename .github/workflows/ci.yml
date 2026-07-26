@@ -5,6 +5,9 @@ on:
     # develop is the integration branch under git flow, main only sees releases.
     branches: [main, develop]
   pull_request:
+  # The bench suite churns thousands of rows and is asked for on purpose rather than
+  # run on every push.
+  workflow_dispatch:
 
 jobs:
   check:
@@ -60,3 +63,16 @@ jobs:
       - run: pnpm test
         env:
           STEADYQ_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}
+
+  bench:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @hookrelay/bench bench
