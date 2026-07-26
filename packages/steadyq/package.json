@@ -1,8 +1,27 @@
 {
   "name": "steadyq",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Durable job queue on PostgreSQL with a bounded hot table",
   "license": "MIT",
+  "author": "Rafael Popescu",
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "queue",
+    "job-queue",
+    "worker",
+    "skip-locked",
+    "outbox"
+  ],
+  "homepage": "https://github.com/DenixJG/hookrelay/tree/main/packages/steadyq#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DenixJG/hookrelay.git",
+    "directory": "packages/steadyq"
+  },
+  "bugs": {
+    "url": "https://github.com/DenixJG/hookrelay/issues"
+  },
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -20,7 +39,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=22.0.0"
