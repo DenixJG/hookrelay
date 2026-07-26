@@ -1,0 +1,30 @@
+{
+  "name": "@hookrelay/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./test/receiver.js": "./test/receiver.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ipaddr.js": "^2.4.0",
+    "pg": "^8.22.0",
+    "steadyq": "workspace:*",
+    "undici": "^8.8.0"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^12.0.4",
+    "@types/pg": "^8.20.0",
+    "standardwebhooks": "^1.0.0",
+    "testcontainers": "^12.0.4",
+    "vitest": "^4.1.10"
+  }
+}
