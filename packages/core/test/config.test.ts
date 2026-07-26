@@ -12,6 +12,7 @@ describe('loadConfig', () => {
       unsafeAllowLocalTargets: false,
       deliveryTimeoutMs: 10_000,
       maxEventBytes: 262_144,
+      metricsPort: 9464,
     });
   });
 

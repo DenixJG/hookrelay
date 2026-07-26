@@ -80,3 +80,13 @@ export {
   type CircuitConfig,
   type CircuitState,
 } from './circuit.ts';
+export {
+  deliveryBacklog,
+  deliveryLatency,
+  subscriptionHealth,
+  tableHealth,
+  type DeliveryBacklog,
+  type LatencySummary,
+  type SubscriptionHealth,
+  type TableHealth,
+} from './metrics.ts';

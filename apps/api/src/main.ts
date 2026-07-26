@@ -1,4 +1,6 @@
 import { createPool, loadConfig, migrateCore } from '@hookrelay/core';
+import { startMetrics } from '@hookrelay/telemetry';
+import { DELIVERY_QUEUE } from '@hookrelay/core';
 import { createQueue } from 'steadyq';
 import { buildServer } from './server.ts';
 
@@ -13,10 +15,20 @@ if (config.unsafeAllowLocalTargets) {
 const pool = createPool(config);
 await migrateCore(pool);
 
+const queue = createQueue({ pool });
+
+const metrics = startMetrics({
+  pool,
+  queue,
+  queueName: DELIVERY_QUEUE,
+  serviceName: 'hookrelay-api',
+  port: config.metricsPort,
+});
+
 const app = await buildServer({
   config,
   pool,
-  queue: createQueue({ pool }),
+  queue,
   now: () => new Date(),
 });
 
@@ -24,6 +36,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {
     void (async () => {
       await app.close();
+      await metrics.shutdown();
       await pool.end();
       process.exit(0);
     })();
