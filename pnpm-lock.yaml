@@ -66,6 +66,74 @@ importers:
         specifier: ^4.1.10
         version: 4.1.10(@types/node@26.1.1)(vite@8.1.5(@types/node@26.1.1)(jiti@2.6.1)(yaml@2.9.0))
 
+  apps/e2e:
+    dependencies:
+      '@hookrelay/api':
+        specifier: workspace:*
+        version: link:../api
+      '@hookrelay/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@hookrelay/worker':
+        specifier: workspace:*
+        version: link:../worker
+      steadyq:
+        specifier: workspace:*
+        version: link:../../packages/steadyq
+    devDependencies:
+      '@testcontainers/postgresql':
+        specifier: ^12.0.4
+        version: 12.0.4
+      '@types/pg':
+        specifier: ^8.20.0
+        version: 8.20.0
+      fastify:
+        specifier: ^5.10.0
+        version: 5.10.0
+      pg:
+        specifier: ^8.22.0
+        version: 8.22.0
+      standardwebhooks:
+        specifier: ^1.0.0
+        version: 1.0.0
+      testcontainers:
+        specifier: ^12.0.4
+        version: 12.0.4
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@26.1.1)(vite@8.1.5(@types/node@26.1.1)(jiti@2.6.1)(yaml@2.9.0))
+
+  apps/worker:
+    dependencies:
+      '@hookrelay/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      steadyq:
+        specifier: workspace:*
+        version: link:../../packages/steadyq
+    devDependencies:
+      '@testcontainers/postgresql':
+        specifier: ^12.0.4
+        version: 12.0.4
+      '@types/pg':
+        specifier: ^8.20.0
+        version: 8.20.0
+      fastify:
+        specifier: ^5.10.0
+        version: 5.10.0
+      pg:
+        specifier: ^8.22.0
+        version: 8.22.0
+      standardwebhooks:
+        specifier: ^1.0.0
+        version: 1.0.0
+      testcontainers:
+        specifier: ^12.0.4
+        version: 12.0.4
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@26.1.1)(vite@8.1.5(@types/node@26.1.1)(jiti@2.6.1)(yaml@2.9.0))
+
   packages/core:
     dependencies:
       ipaddr.js:
