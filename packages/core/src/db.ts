@@ -1,8 +1,34 @@
 import { Pool, type PoolClient } from 'pg';
 import type { Config } from './config.ts';
 
-export function createPool(config: Config): Pool {
-  return new Pool({ connectionString: config.databaseUrl });
+export function createPool(config: Config, onError?: (error: Error) => void): Pool {
+  const pool = new Pool({ connectionString: config.databaseUrl });
+
+  // Without this listener the process dies.
+  //
+  // pg emits 'error' on the Pool when an *idle* client fails, and an EventEmitter with no
+  // listener for 'error' throws. Nothing is awaiting an idle client, so there is no promise
+  // to reject and no try to catch it: the throw reaches the top and takes the process with
+  // it. Restart Postgres under a running worker and every pooled connection turns into one
+  // of these at once.
+  //
+  // Logging and carrying on is the right answer. The client is already discarded by the
+  // time this fires, and the next checkout opens a fresh connection.
+  pool.on('error', (error: Error) => {
+    if (onError !== undefined) {
+      onError(error);
+      return;
+    }
+    process.stderr.write(
+      `${JSON.stringify({
+        ts: new Date().toISOString(),
+        event: 'pool_error',
+        message: error.message,
+      })}\n`,
+    );
+  });
+
+  return pool;
 }
 
 /**

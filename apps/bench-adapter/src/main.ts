@@ -64,6 +64,16 @@ const sampleEveryS = Math.max(1, Math.trunc(number('SAMPLE_EVERY_S', 5)));
 // pool never starves the telemetry. Telemetry that stalls under load reports a stall it
 // caused itself.
 const pool = new Pool({ connectionString: databaseUrl, max: workerCount + 2 });
+
+// The chaos scenario that stops Postgres mid-run found this the hard way. pg emits
+// 'error' on the pool when an idle client dies, and an EventEmitter with no listener for
+// 'error' throws out of the event loop, so the adapter exited non zero and failed the
+// cell. The harness asks the system under test to reconnect and drain, not to survive
+// nothing happening.
+pool.on('error', (error: Error) => {
+  log(`pool error: ${error.message}`);
+});
+
 await migrate(pool);
 
 const queue = createQueue({ pool });
@@ -94,6 +104,41 @@ writeLines(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const RETRY_BASE_MS = 250;
+const RETRY_CAP_MS = 5_000;
+/** One line per loop per outage, not one per failed attempt. */
+const REPORT_EVERY = 20;
+
+/**
+ * Runs a loop body until told to stop, treating anything it throws as transient.
+ *
+ * Every loop in here talks to Postgres, and the harness stops Postgres on purpose. Without
+ * this the first rejection propagates out of Promise.all and the process exits non zero,
+ * which reads as the system under test failing the cell when what failed was the adapter's
+ * error handling.
+ *
+ * The waits are short because the harness measures recovery time. A cautious backoff would
+ * report a slow recovery that belonged to the adapter rather than to the queue.
+ */
+async function forever(name: string, body: () => Promise<void>): Promise<void> {
+  let consecutive = 0;
+
+  while (running) {
+    try {
+      await body();
+      consecutive = 0;
+    } catch (error) {
+      consecutive += 1;
+      const wait = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (consecutive - 1));
+      if (consecutive === 1 || consecutive % REPORT_EVERY === 0) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`${name} failed ${String(consecutive)}x, waiting ${String(wait)}ms: ${message}`);
+      }
+      await sleep(wait);
+    }
+  }
 }
 
 async function insert(count: number): Promise<void> {
@@ -139,17 +184,17 @@ function startHarnessPacedProducer(): Promise<void> {
     setTimeout(() => process.exit(0), SHUTDOWN_BUDGET_MS).unref();
   });
 
-  return (async () => {
-    while (running) {
-      if (owed > 0) {
-        const take = Math.min(owed, producerBatchMax);
-        owed -= take;
-        await insert(take);
-        continue;
-      }
-      await sleep(Math.max(1, Math.min(producerBatchMs, 25)));
+  return forever('producer', async () => {
+    if (owed > 0) {
+      const take = Math.min(owed, producerBatchMax);
+      // Taken off the counter before the insert. Putting it back on failure would replay
+      // rows the harness has already accounted for as offered.
+      owed -= take;
+      await insert(take);
+      return;
     }
-  })();
+    await sleep(Math.max(1, Math.min(producerBatchMs, 25)));
+  });
 }
 
 /**
@@ -165,10 +210,10 @@ async function runLocalFixedProducer(): Promise<void> {
     maxPerTake: producerBatchMax,
   });
 
-  while (running) {
+  await forever('producer', async () => {
     await insert(credit.take());
     await sleep(Math.max(1, producerBatchMs));
-  }
+  });
 }
 
 /**
@@ -177,7 +222,7 @@ async function runLocalFixedProducer(): Promise<void> {
  * tick saw rather than querying on its own.
  */
 async function runDepthTargetProducer(): Promise<void> {
-  while (running) {
+  await forever('producer', async () => {
     const deficit = targetDepth - lastDepth;
     if (deficit > 0) {
       const take = Math.min(deficit, producerBatchMax);
@@ -185,7 +230,7 @@ async function runDepthTargetProducer(): Promise<void> {
       lastDepth += take;
     }
     await sleep(Math.max(1, producerBatchMs));
-  }
+  });
 }
 
 function startProducer(): Promise<void> {
@@ -201,7 +246,7 @@ function startProducer(): Promise<void> {
 async function consume(id: number): Promise<void> {
   const workerId = `w${String(id)}`;
 
-  while (running) {
+  await forever(`worker ${workerId}`, async () => {
     const batch = await queue.claim(QUEUE, {
       limit: CLAIM_BATCH,
       leaseMs: LEASE_MS,
@@ -210,7 +255,7 @@ async function consume(id: number): Promise<void> {
 
     if (batch.length === 0) {
       await sleep(5);
-      continue;
+      return;
     }
 
     const at = Date.now();
@@ -225,10 +270,12 @@ async function consume(id: number): Promise<void> {
     }
 
     for (const job of batch) {
+      // An ack that fails leaves the lease to expire, which redelivers the job. That is
+      // at-least-once behaving as documented, not a loss.
       await queue.ack(job);
       completed += 1;
     }
-  }
+  });
 }
 
 async function emitSamples(): Promise<void> {
@@ -239,16 +286,30 @@ async function emitSamples(): Promise<void> {
   let lastEnqueued = 0;
   let lastCompleted = 0;
 
-  while (running) {
+  await forever('sampler', async () => {
     await sleep(Math.max(10, Math.min(1000, due - Date.now())));
     if (Date.now() < due) {
-      continue;
+      return;
     }
 
     const at = Date.now();
     const elapsed = Math.max(0.001, (at - lastAt) / 1000);
-    const stats = await queue.stats(QUEUE);
-    lastDepth = stats.ready;
+
+    // Depth is the only field here that needs the database, and it is the only one that
+    // can fail. The rates and percentiles are this process's own counters, so when
+    // Postgres is gone they still say something true and useful: a completion rate of
+    // zero. Dropping the whole tick would leave a gap instead, and a gap is ambiguous
+    // between "nothing happened" and "nobody was watching".
+    let depth: number | null;
+    try {
+      const stats = await queue.stats(QUEUE);
+      depth = stats.ready;
+      lastDepth = stats.ready;
+    } catch (error) {
+      depth = null;
+      const message = error instanceof Error ? error.message : String(error);
+      log(`depth unavailable: ${message}`);
+    }
 
     const [p50, p95, p99] = pickup.percentiles([50, 95, 99], at);
     const metrics: Metric[] = [
@@ -265,7 +326,7 @@ async function emitSamples(): Promise<void> {
         value: (completed - lastCompleted) / elapsed,
         windowSeconds: sampleEveryS,
       },
-      { metric: 'queue_depth', value: stats.ready, windowSeconds: 0 },
+      { metric: 'queue_depth', value: depth, windowSeconds: 0 },
     ];
 
     writeLines(buildSamples({ system: SYSTEM, at: new Date(at), metrics }), (line) =>
@@ -276,7 +337,7 @@ async function emitSamples(): Promise<void> {
     lastEnqueued = enqueued;
     lastCompleted = completed;
     due += sampleEveryS * 1000;
-  }
+  });
 }
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {

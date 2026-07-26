@@ -12,7 +12,19 @@ if (config.unsafeAllowLocalTargets) {
   );
 }
 
-const pool = createPool(config);
+// The handler matters as much here as in the worker. A request that hits a dead
+// connection fails with a 500 through Fastify's error handler, which is fine, but an
+// *idle* client failing has no request behind it and no listener would end the process
+// instead.
+const pool = createPool(config, (error) => {
+  process.stderr.write(
+    `${JSON.stringify({
+      ts: new Date().toISOString(),
+      event: 'pool_error',
+      message: error.message,
+    })}\n`,
+  );
+});
 await migrateCore(pool);
 
 // Without an exporter configured nothing is shipped anywhere, which is the right
