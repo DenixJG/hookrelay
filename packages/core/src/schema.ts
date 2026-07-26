@@ -45,6 +45,54 @@ CREATE TABLE IF NOT EXISTS hookrelay_events (
 CREATE INDEX IF NOT EXISTS hookrelay_events_tenant_time
     ON hookrelay_events (tenant_id, created_at DESC);
 
+-- One row per event and subscription pair, carrying the state an operator can
+-- query. This exists so the admin api never reads a steadyq table: the queue is
+-- a published package and its schema is not our api.
+--
+-- 'failed' and 'dead' are kept apart on purpose. failed is the receiver
+-- rejecting the message, a 404 for instance, and retrying it changes nothing
+-- until someone fixes something. dead is having run out of attempts, and that is
+-- the natural candidate for a manual retry. Merging them would make the dead
+-- letter queue useless.
+CREATE TABLE IF NOT EXISTS hookrelay_deliveries (
+    id              uuid        PRIMARY KEY,
+    tenant_id       text        NOT NULL REFERENCES hookrelay_tenants (id),
+    event_id        uuid        NOT NULL REFERENCES hookrelay_events (id),
+    subscription_id uuid        NOT NULL REFERENCES hookrelay_subscriptions (id),
+    state           text        NOT NULL CHECK (state IN ('pending', 'delivered', 'failed', 'dead')),
+    attempts        int         NOT NULL DEFAULT 0,
+    last_status     int,
+    last_error      text,
+    next_attempt_at timestamptz,
+    created_at      timestamptz NOT NULL,
+    updated_at      timestamptz NOT NULL
+);
+
+-- Matches the listing query, cursor included.
+CREATE INDEX IF NOT EXISTS hookrelay_deliveries_listing
+    ON hookrelay_deliveries (tenant_id, state, created_at DESC, id DESC);
+
+-- The dead letter queue is the query an operator runs most, so it gets its own
+-- small partial index.
+CREATE INDEX IF NOT EXISTS hookrelay_deliveries_dead
+    ON hookrelay_deliveries (tenant_id, created_at DESC)
+    WHERE state = 'dead';
+
+-- Append only, partitioned by day. Verbose bodies and errors live here rather
+-- than on the row the listing reads.
+CREATE TABLE IF NOT EXISTS hookrelay_delivery_attempts (
+    delivery_id      uuid        NOT NULL REFERENCES hookrelay_deliveries (id),
+    attempt          int         NOT NULL,
+    status           int,
+    error            text,
+    response_snippet text,
+    duration_ms      int         NOT NULL,
+    attempted_at     timestamptz NOT NULL
+) PARTITION BY RANGE (attempted_at);
+
+CREATE INDEX IF NOT EXISTS hookrelay_delivery_attempts_by_delivery
+    ON hookrelay_delivery_attempts (delivery_id, attempt);
+
 -- Idempotency records for the ingest endpoint. The lookup key is composite,
 -- never the client key on its own.
 CREATE TABLE IF NOT EXISTS hookrelay_idempotency (
