@@ -18,3 +18,13 @@ export {
   DEFAULT_BACKOFF,
   type Classification,
 } from './delivery/policy.js';
+export { createSafeConnector, type SafeConnectorOptions } from './net/connector.js';
+export {
+  assertDeliverableUrl,
+  createDeliverer,
+  InvalidTargetError,
+  type Deliverer,
+  type DeliveryOutcome,
+  type DeliveryRequest,
+  type DelivererOptions,
+} from './net/deliver.js';
