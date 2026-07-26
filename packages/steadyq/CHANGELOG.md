@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1
+
+Fixes a defect in 0.1.0 that hit the first TypeScript consumer.
+
+The published declaration files import types from `pg`, and `pg` does not ship its own: they
+live in `@types/pg`. With that package only a development dependency, a consumer who ran
+`pnpm add steadyq pg` got three compile errors out of `steadyq`'s own `.d.ts` files. It is a
+regular dependency now, so a TypeScript consumer needs nothing extra.
+
+Found by installing 0.1.0 from the registry into a clean directory and compiling against it,
+which is the only check that would have caught it. Nothing in the repository could: the
+workspace has `@types/pg` available everywhere.
+
+No runtime change.
+
 ## 0.1.0
 
 First release.

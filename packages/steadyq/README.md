@@ -17,6 +17,10 @@ pnpm add steadyq pg
 `pg` is a peer dependency. You pass in your own `Pool`, so there is never a second
 connection pool in your process that you did not ask for.
 
+If your own code names types from `pg`, add `@types/pg` yourself. This package already
+depends on it so its own declarations resolve, but a direct import of `pg` in your code is
+yours to type.
+
 ## Use
 
 ```ts
