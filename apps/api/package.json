@@ -24,5 +24,8 @@
     "pg": "^8.22.0",
     "testcontainers": "^12.0.4",
     "vitest": "^4.1.10"
+  },
+  "exports": {
+    "./server": "./src/server.ts"
   }
 }

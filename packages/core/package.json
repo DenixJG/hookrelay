@@ -5,7 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./test/receiver.js": "./test/receiver.ts"
+    "./test/receiver": "./test/receiver.ts"
   },
   "engines": {
     "node": ">=22.0.0"

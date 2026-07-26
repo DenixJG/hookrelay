@@ -1,0 +1,173 @@
+import {
+  backoffMs,
+  buildEnvelope,
+  DEFAULT_BACKOFF,
+  DELIVERY_QUEUE,
+  sign,
+  type Deliverer,
+  type DeliveryJobPayload,
+} from '@hookrelay/core';
+import type { Pool } from 'pg';
+import type { Job, Queue } from 'steadyq';
+
+export interface DeliveryLogEvent {
+  eventId: string;
+  subscriptionId: string;
+  attempt: number;
+  action: 'delivered' | 'retried' | 'failed';
+  status: number | null;
+  reason: string | null;
+  durationMs: number;
+}
+
+export interface WorkerDeps {
+  pool: Pool;
+  queue: Queue;
+  deliver: Deliverer;
+  now: () => Date;
+  random?: () => number;
+  /**
+   * Called once per job with what happened. Without this a worker that keeps
+   * retrying is impossible to debug from the outside.
+   */
+  log?: (event: DeliveryLogEvent) => void;
+}
+
+export interface TickSummary {
+  claimed: number;
+  delivered: number;
+  retried: number;
+  failed: number;
+}
+
+interface TargetRow {
+  event_type: string;
+  event_data: unknown;
+  event_created_at: Date;
+  url: string;
+  secret: string;
+}
+
+/** How many deliveries run at once inside one tick. */
+const CONCURRENCY = 4;
+
+async function loadTarget(pool: Pool, payload: DeliveryJobPayload): Promise<TargetRow | null> {
+  const found = await pool.query<TargetRow>(
+    `SELECT e.type AS event_type, e.data AS event_data, e.created_at AS event_created_at,
+            s.url, s.secret
+       FROM hookrelay_events e
+       JOIN hookrelay_subscriptions s ON s.id = $2
+      WHERE e.id = $1 AND s.status = 'active'`,
+    [payload.eventId, payload.subscriptionId],
+  );
+  return found.rows[0] ?? null;
+}
+
+/**
+ * One pass over the queue. Claim in a short transaction, deliver outside any
+ * transaction, then finish in another short one. Nothing here holds a transaction
+ * open across the network.
+ */
+export async function runOnce(
+  deps: WorkerDeps,
+  opts: { limit: number; leaseMs: number; workerId: string },
+): Promise<TickSummary> {
+  const jobs = await deps.queue.claim(DELIVERY_QUEUE, opts);
+  const summary: TickSummary = { claimed: jobs.length, delivered: 0, retried: 0, failed: 0 };
+  if (jobs.length === 0) {
+    return summary;
+  }
+
+  const random = deps.random ?? Math.random;
+  const log = deps.log ?? ((): void => undefined);
+  const pending = [...jobs];
+
+  async function handle(job: Job): Promise<void> {
+    const payload = job.payload as DeliveryJobPayload;
+    const target = await loadTarget(deps.pool, payload);
+
+    if (target === null) {
+      // The subscription is gone or no longer active, and retrying cannot fix it.
+      await deps.queue.fail(job, { reason: 'subscription is gone or inactive' });
+      summary.failed += 1;
+      log({
+        eventId: payload.eventId,
+        subscriptionId: payload.subscriptionId,
+        attempt: job.attempt,
+        action: 'failed',
+        status: null,
+        reason: 'subscription is gone or inactive',
+        durationMs: 0,
+      });
+      return;
+    }
+
+    // Serialised once. This exact string is what gets signed and what gets sent,
+    // because the receiver verifies over the bytes it received.
+    const body = buildEnvelope({
+      type: target.event_type,
+      occurredAt: target.event_created_at,
+      data: target.event_data,
+    });
+    const headers = sign({
+      id: payload.eventId,
+      timestamp: deps.now(),
+      payload: body,
+      secrets: [target.secret],
+    });
+
+    const outcome = await deps.deliver({ url: target.url, headers, body });
+    const reason = outcome.reason ?? `status ${String(outcome.status)}`;
+
+    const record = (action: DeliveryLogEvent['action']): void => {
+      log({
+        eventId: payload.eventId,
+        subscriptionId: payload.subscriptionId,
+        attempt: job.attempt,
+        action,
+        status: outcome.status,
+        reason: outcome.reason,
+        durationMs: outcome.durationMs,
+      });
+    };
+
+    if (outcome.classification === 'success') {
+      await deps.queue.ack(job);
+      summary.delivered += 1;
+      record('delivered');
+      return;
+    }
+    if (outcome.classification === 'permanent') {
+      await deps.queue.fail(job, { reason });
+      summary.failed += 1;
+      record('failed');
+      return;
+    }
+
+    const wait = backoffMs(job.attempt, { ...DEFAULT_BACKOFF, random });
+    const result = await deps.queue.nack(job, {
+      retryAt: new Date(deps.now().getTime() + wait),
+      error: reason,
+    });
+    if (result === 'failed') {
+      summary.failed += 1;
+      record('failed');
+    } else if (result === 'retried') {
+      summary.retried += 1;
+      record('retried');
+    }
+  }
+
+  async function worker(): Promise<void> {
+    for (;;) {
+      const job = pending.shift();
+      if (job === undefined) {
+        return;
+      }
+      await handle(job);
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, () => worker()));
+  return summary;
+}
