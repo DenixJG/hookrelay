@@ -79,3 +79,117 @@ export async function createDeliveries(
   );
   return inserted.rows.map(toDelivery);
 }
+
+const SNIPPET_LIMIT = 512;
+
+function startOfUtcDay(date: Date): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+}
+
+export function attemptPartitionNameFor(date: Date): string {
+  const day = startOfUtcDay(date).toISOString().slice(0, 10).replace(/-/g, '_');
+  return `hookrelay_delivery_attempts_${day}`;
+}
+
+/**
+ * Created on demand, like the queue history, so nothing has to be scheduled
+ * alongside this service.
+ */
+export async function ensureAttemptPartition(db: Queryable, date: Date): Promise<void> {
+  const from = startOfUtcDay(date);
+  const to = new Date(from.getTime() + 24 * 60 * 60 * 1000);
+  await db.query(
+    `CREATE TABLE IF NOT EXISTS ${attemptPartitionNameFor(from)}
+       PARTITION OF hookrelay_delivery_attempts
+       FOR VALUES FROM ('${from.toISOString()}') TO ('${to.toISOString()}')`,
+  );
+}
+
+export interface AttemptInput {
+  deliveryId: string;
+  attempt: number;
+  status: number | null;
+  error: string | null;
+  responseSnippet: string | null;
+  durationMs: number;
+  attemptedAt: Date;
+}
+
+/**
+ * Append only, and written before deciding what to do with the job. If the process
+ * dies right after, there is still a record that the try happened, which is exactly
+ * what is needed to investigate later.
+ *
+ * The caller has to have created the partition already. Creating it on demand by
+ * catching the error, the way the queue history does, cannot work here: this runs
+ * inside the caller transaction, and a failed statement aborts the whole thing, so
+ * every statement after it is ignored. Ensuring the partition once per tick is both
+ * cheaper and simpler than a savepoint.
+ */
+export async function recordAttempt(db: Queryable, input: AttemptInput): Promise<void> {
+  await db.query(
+    `INSERT INTO hookrelay_delivery_attempts
+       (delivery_id, attempt, status, error, response_snippet, duration_ms, attempted_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      input.deliveryId,
+      input.attempt,
+      input.status,
+      input.error,
+      input.responseSnippet === null ? null : input.responseSnippet.slice(0, SNIPPET_LIMIT),
+      input.durationMs,
+      input.attemptedAt,
+    ],
+  );
+}
+
+export interface TransitionInput {
+  id: string;
+  attempts: number;
+  status: number | null;
+  error: string | null;
+  now: Date;
+}
+
+async function transition(
+  db: Queryable,
+  state: DeliveryState,
+  input: TransitionInput & { nextAttemptAt?: Date | null },
+): Promise<void> {
+  await db.query(
+    `UPDATE hookrelay_deliveries SET
+         state = $2, attempts = $3, last_status = $4, last_error = $5,
+         next_attempt_at = $6, updated_at = $7
+      WHERE id = $1`,
+    [
+      input.id,
+      state,
+      input.attempts,
+      input.status,
+      input.error,
+      input.nextAttemptAt ?? null,
+      input.now,
+    ],
+  );
+}
+
+export function markDelivered(db: Queryable, input: TransitionInput): Promise<void> {
+  return transition(db, 'delivered', input);
+}
+
+/** The receiver rejected the message. Retrying changes nothing until someone acts. */
+export function markFailed(db: Queryable, input: TransitionInput): Promise<void> {
+  return transition(db, 'failed', input);
+}
+
+/** Attempts ran out. This is the only state the dead letter queue reads. */
+export function markDead(db: Queryable, input: TransitionInput): Promise<void> {
+  return transition(db, 'dead', input);
+}
+
+export function scheduleNext(
+  db: Queryable,
+  input: TransitionInput & { nextAttemptAt: Date },
+): Promise<void> {
+  return transition(db, 'pending', input);
+}

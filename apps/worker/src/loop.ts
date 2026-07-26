@@ -3,7 +3,14 @@ import {
   buildEnvelope,
   DEFAULT_BACKOFF,
   DELIVERY_QUEUE,
+  ensureAttemptPartition,
+  markDead,
+  markDelivered,
+  markFailed,
+  recordAttempt,
+  scheduleNext,
   sign,
+  withTransaction,
   type Deliverer,
   type DeliveryJobPayload,
 } from '@hookrelay/core';
@@ -82,6 +89,10 @@ export async function runOnce(
     return summary;
   }
 
+  // Once per tick, outside any transaction. See recordAttempt for why this cannot
+  // be done by reacting to a missing partition.
+  await ensureAttemptPartition(deps.pool, deps.now());
+
   const random = deps.random ?? Math.random;
   const log = deps.log ?? ((): void => undefined);
   const pending = [...jobs];
@@ -123,6 +134,48 @@ export async function runOnce(
 
     const outcome = await deps.deliver({ url: target.url, headers, body });
     const reason = outcome.reason ?? `status ${String(outcome.status)}`;
+    const attemptedAt = deps.now();
+
+    // Retry-After only wins when it asks for more patience than our own backoff.
+    // A receiver asking for less does not know how much load we are carrying
+    // towards every other destination.
+    const backoff = backoffMs(job.attempt, { ...DEFAULT_BACKOFF, random });
+    const wait = Math.max(backoff, outcome.retryAfterMs ?? 0);
+    const nextAttemptAt = new Date(attemptedAt.getTime() + wait);
+    const exhausted = job.attempt >= job.maxAttempts;
+
+    // The delivery record is written before the queue operation, on purpose. Dying
+    // between the two leaves a duplicate delivery, which is already the documented
+    // at-least-once contract. The other order would leave a delivery stuck in
+    // pending with no job behind it, which nothing would ever resolve.
+    const transitionInput = {
+      id: payload.deliveryId,
+      attempts: job.attempt,
+      status: outcome.status,
+      error: outcome.reason,
+      now: attemptedAt,
+    };
+    await withTransaction(deps.pool, async (client) => {
+      await recordAttempt(client, {
+        deliveryId: payload.deliveryId,
+        attempt: job.attempt,
+        status: outcome.status,
+        error: outcome.reason,
+        responseSnippet: outcome.responseSnippet,
+        durationMs: outcome.durationMs,
+        attemptedAt,
+      });
+
+      if (outcome.classification === 'success') {
+        await markDelivered(client, transitionInput);
+      } else if (outcome.classification === 'permanent') {
+        await markFailed(client, transitionInput);
+      } else if (exhausted) {
+        await markDead(client, transitionInput);
+      } else {
+        await scheduleNext(client, { ...transitionInput, nextAttemptAt });
+      }
+    });
 
     const record = (action: DeliveryLogEvent['action']): void => {
       log({
@@ -150,15 +203,7 @@ export async function runOnce(
       return;
     }
 
-    // Retry-After only wins when it asks for more patience than our own backoff.
-    // A receiver asking for less does not know how much load we are carrying
-    // towards every other destination.
-    const backoff = backoffMs(job.attempt, { ...DEFAULT_BACKOFF, random });
-    const wait = Math.max(backoff, outcome.retryAfterMs ?? 0);
-    const result = await deps.queue.nack(job, {
-      retryAt: new Date(deps.now().getTime() + wait),
-      error: reason,
-    });
+    const result = await deps.queue.nack(job, { retryAt: nextAttemptAt, error: reason });
     if (result === 'failed') {
       summary.failed += 1;
       record('failed');

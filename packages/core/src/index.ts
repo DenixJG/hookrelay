@@ -45,11 +45,20 @@ export {
 } from './idempotency.ts';
 export { DELIVERY_QUEUE, ingestEvent, type DeliveryJobPayload, type IngestDeps } from './ingest.ts';
 export {
+  attemptPartitionNameFor,
   createDeliveries,
   DELIVERY_COLUMNS,
+  ensureAttemptPartition,
+  markDead,
+  markDelivered,
+  markFailed,
+  recordAttempt,
+  scheduleNext,
   toDelivery,
+  type AttemptInput,
   type Delivery,
   type DeliveryRow,
   type DeliveryState,
+  type TransitionInput,
 } from './deliveries.ts';
 export { parseRetryAfter } from './delivery/retry-after.ts';

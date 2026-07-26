@@ -46,6 +46,8 @@ export interface DeliveryOutcome {
    * the header belongs here. Deciding whether to obey it belongs to the caller.
    */
   retryAfterMs: number | null;
+  /** First bytes of what the receiver answered, for the attempt record. */
+  responseSnippet: string | null;
 }
 
 export interface DelivererOptions {
@@ -90,13 +92,29 @@ export function createDeliverer(opts: DelivererOptions): Deliverer {
         body: request.body,
       });
 
-      // The body is of no interest, but it has to be drained or the connection
-      // never frees up. A limit means a receiver answering with a gigabyte
-      // cannot make us buffer it.
+      // A bounded read, because what the receiver said is the most useful thing
+      // to have when investigating a failure, and a receiver answering with a
+      // gigabyte must not be able to make us buffer it.
+      let snippet: string | null = null;
       try {
-        await response.body.dump({ limit });
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of response.body) {
+          chunks.push(Buffer.from(chunk as Uint8Array));
+          total += chunks[chunks.length - 1]!.length;
+          if (total >= limit) {
+            break;
+          }
+        }
+        snippet = Buffer.concat(chunks).subarray(0, limit).toString('utf8');
       } catch {
-        // The status is already in hand, and failing to drain changes nothing.
+        // The status is already in hand, and failing to read changes nothing.
+      }
+      // Whatever is left has to go or the connection never frees up.
+      try {
+        await response.body.dump({ limit: 0 });
+      } catch {
+        // Already consumed or already destroyed.
       }
 
       const retryAfter = response.headers['retry-after'];
@@ -110,6 +128,7 @@ export function createDeliverer(opts: DelivererOptions): Deliverer {
           new Date(clock()),
           retryAfterCap,
         ),
+        responseSnippet: snippet,
       };
     } catch (error) {
       const { classification, reason } = classifyError(error);
@@ -119,6 +138,7 @@ export function createDeliverer(opts: DelivererOptions): Deliverer {
         reason,
         durationMs: clock() - startedAt,
         retryAfterMs: null,
+        responseSnippet: null,
       };
     }
   };
