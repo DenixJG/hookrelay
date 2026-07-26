@@ -44,3 +44,11 @@ export {
   type IdempotencyDecision,
 } from './idempotency.ts';
 export { DELIVERY_QUEUE, ingestEvent, type DeliveryJobPayload, type IngestDeps } from './ingest.ts';
+export {
+  createDeliveries,
+  DELIVERY_COLUMNS,
+  toDelivery,
+  type Delivery,
+  type DeliveryRow,
+  type DeliveryState,
+} from './deliveries.ts';

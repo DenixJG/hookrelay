@@ -101,11 +101,15 @@ describe('runOnce', () => {
     });
   });
 
-  it('retires a job whose subscription disappeared', async () => {
+  it('retires a job whose subscription is no longer active', async () => {
+    // The subscription cannot simply be deleted any more: a foreign key from the
+    // delivery rows keeps the history from disappearing with it. Pausing is what
+    // actually happens in practice.
     await seed('orphan.type');
-    await db.pool.query(`DELETE FROM hookrelay_subscriptions WHERE $1 = ANY (event_types)`, [
-      'orphan.type',
-    ]);
+    await db.pool.query(
+      `UPDATE hookrelay_subscriptions SET status = 'paused' WHERE $1 = ANY (event_types)`,
+      ['orphan.type'],
+    );
 
     expect(await runOnce(deps('success'), tick)).toMatchObject({ claimed: 1, failed: 1 });
   });
