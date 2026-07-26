@@ -93,4 +93,22 @@ describe('history partitions', () => {
     await expect(ensureHistoryPartition(db.pool, evil, new Date())).rejects.toThrow(/schema name/i);
     await expect(dropHistoryBefore(db.pool, evil, new Date())).rejects.toThrow(/schema name/i);
   });
+
+  it('survives many sessions creating the same partition at once', async () => {
+    // IF NOT EXISTS is not atomic against a concurrent create, and several workers
+    // finishing their first job of the day at the same moment is exactly that. This
+    // failed in CI on three of six matrix cells and passed locally on timing alone.
+    const day = new Date('2026-09-09T10:00:00.000Z');
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, () => ensureHistoryPartition(db.pool, db.schema, day)),
+    );
+    expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+
+    const found = await db.pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM information_schema.tables
+        WHERE table_schema = $1 AND table_name = 'steadyq_history_2026_09_09'`,
+      [db.schema],
+    );
+    expect(found.rows[0]?.n).toBe(1);
+  });
 });
