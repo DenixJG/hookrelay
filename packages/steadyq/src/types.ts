@@ -42,3 +42,18 @@ export interface EnqueueResult {
   /** True when a job with the same dedupeKey was already queued. */
   deduped: boolean;
 }
+
+/**
+ * The minimum steadyq needs in order to write: something that can run a query.
+ * A pg Pool satisfies it, and so does a PoolClient, which is what lets a caller
+ * enqueue inside a transaction it already owns.
+ */
+export type Queryable = Pick<Pool, 'query'>;
+
+export interface ExecutorOption {
+  /**
+   * Runs the statements here instead of on the pool. Pass a PoolClient inside a
+   * transaction to make the enqueue part of it.
+   */
+  executor?: Queryable;
+}

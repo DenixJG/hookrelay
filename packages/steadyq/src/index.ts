@@ -5,4 +5,11 @@ export type { ClaimOptions } from './claim.js';
 export type { FailOptions, NackOptions, NackOutcome } from './complete.js';
 export type { BatchItem, BatchResult } from './enqueue.js';
 export type { QueueStats } from './stats.js';
-export type { EnqueueOptions, EnqueueResult, Job, QueueOptions } from './types.js';
+export type {
+  EnqueueOptions,
+  EnqueueResult,
+  ExecutorOption,
+  Job,
+  Queryable,
+  QueueOptions,
+} from './types.js';

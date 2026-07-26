@@ -18,16 +18,24 @@ import {
 } from './enqueue.js';
 import { extendLease, type LeaseContext } from './lease.js';
 import { stats, type QueueStats, type StatsContext } from './stats.js';
-import type { EnqueueOptions, EnqueueResult, Job, QueueOptions } from './types.js';
+import type { EnqueueOptions, EnqueueResult, ExecutorOption, Job, QueueOptions } from './types.js';
 
 export interface Queue {
-  enqueue(queue: string, payload: unknown, opts?: EnqueueOptions): Promise<EnqueueResult>;
+  enqueue(
+    queue: string,
+    payload: unknown,
+    opts?: EnqueueOptions & ExecutorOption,
+  ): Promise<EnqueueResult>;
   claim(queue: string, opts: ClaimOptions): Promise<Job[]>;
   ack(job: Job): Promise<boolean>;
   nack(job: Job, opts: NackOptions): Promise<NackOutcome>;
   fail(job: Job, opts?: FailOptions): Promise<boolean>;
   extendLease(job: Job, ms: number): Promise<Job | null>;
-  enqueueBatch(queue: string, items: readonly BatchItem[]): Promise<BatchResult>;
+  enqueueBatch(
+    queue: string,
+    items: readonly BatchItem[],
+    opts?: ExecutorOption,
+  ): Promise<BatchResult>;
   stats(queue: string): Promise<QueueStats>;
 }
 
@@ -53,7 +61,7 @@ export function createQueue(opts: QueueOptions): Queue {
     nack: (job, nackOpts) => nack(completeCtx, job, nackOpts),
     fail: (job, failOpts) => fail(completeCtx, job, failOpts),
     extendLease: (job, ms) => extendLease(ctx, job, ms),
-    enqueueBatch: (queue, items) => enqueueBatch(ctx, queue, items),
+    enqueueBatch: (queue, items, batchOpts) => enqueueBatch(ctx, queue, items, batchOpts),
     stats: (queue) => stats(ctx, queue),
   };
 }
