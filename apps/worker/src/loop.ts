@@ -17,6 +17,7 @@ import {
   type Deliverer,
   type DeliveryJobPayload,
 } from '@hookrelay/core';
+import { withRemoteParent, type TracingHandle } from '@hookrelay/telemetry';
 import type { Pool } from 'pg';
 import type { Job, Queue } from 'steadyq';
 
@@ -42,6 +43,8 @@ export interface WorkerDeps {
    * retrying is impossible to debug from the outside.
    */
   log?: (event: DeliveryLogEvent) => void;
+  /** When present, each delivery runs in a span hanging off the ingest trace. */
+  tracing?: TracingHandle;
 }
 
 export interface TickSummary {
@@ -135,7 +138,19 @@ export async function runOnce(
       secrets: [target.secret],
     });
 
-    const outcome = await deps.deliver({ url: target.url, headers, body });
+    const outcome =
+      deps.tracing === undefined
+        ? await deps.deliver({ url: target.url, headers, body })
+        : await withRemoteParent(
+            deps.tracing.tracer,
+            payload.traceparent,
+            'hookrelay.deliver',
+            async (span) => {
+              span.setAttribute('hookrelay.delivery_id', payload.deliveryId);
+              span.setAttribute('hookrelay.subscription_id', target.subscription_id);
+              return deps.deliver({ url: target.url, headers, body });
+            },
+          );
     const reason = outcome.reason ?? `status ${String(outcome.status)}`;
     const attemptedAt = deps.now();
 

@@ -1,4 +1,5 @@
 import { claimIdempotency, completeIdempotency, fingerprintOf, ingestEvent } from '@hookrelay/core';
+import { currentTraceparent } from '@hookrelay/telemetry';
 import { Type } from '@sinclair/typebox';
 import type { FastifyPluginAsync } from 'fastify';
 import { problem } from '../problem.ts';
@@ -56,9 +57,16 @@ export const eventRoutes: FastifyPluginAsync<RouteDeps> = async (app, deps) => {
         return reply.status(decision.status).send(decision.body);
       }
 
+      const traceparent = currentTraceparent();
       const result = await ingestEvent(
         { pool: deps.pool, queue: deps.queue },
-        { tenantId: request.tenantId, type: request.body.type, data: request.body.data, now },
+        {
+          tenantId: request.tenantId,
+          type: request.body.type,
+          data: request.body.data,
+          now,
+          ...(traceparent === undefined ? {} : { traceparent }),
+        },
       );
 
       await completeIdempotency(deps.pool, {

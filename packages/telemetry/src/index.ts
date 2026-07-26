@@ -1,3 +1,10 @@
+export {
+  currentTraceparent,
+  startTracing,
+  withRemoteParent,
+  withSpan,
+  type TracingHandle,
+} from './tracing.ts';
 import { deliveryBacklog, deliveryLatency, subscriptionHealth, tableHealth } from '@hookrelay/core';
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { MeterProvider } from '@opentelemetry/sdk-metrics';
