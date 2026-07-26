@@ -1,6 +1,6 @@
 {
   "name": "steadyq",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Durable job queue on PostgreSQL with a bounded hot table",
   "license": "MIT",
   "author": "Rafael Popescu",
@@ -51,12 +51,14 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@types/pg": "^8.20.0"
+  },
   "peerDependencies": {
     "pg": ">=8.11"
   },
   "devDependencies": {
     "@testcontainers/postgresql": "^12.0.4",
-    "@types/pg": "^8.20.0",
     "pg": "^8.22.0",
     "testcontainers": "^12.0.4",
     "vitest": "^4.1.10"
