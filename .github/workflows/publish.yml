@@ -157,10 +157,12 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # The registry is eventually consistent right after a publish, so give it a moment
-          # rather than failing a good release on a read that was too early.
+          # Ask the registry over HTTP rather than through pnpm. The gate earlier in this job runs
+          # `pnpm view` before the publish, which caches the packument as it was then, and pnpm
+          # reuses that cache afterwards: the first release through this workflow published fine
+          # and then failed here with NO_MATCHING_VERSION against a cache that predated it.
           for attempt in 1 2 3 4 5 6; do
-            if pnpm view "steadyq@$VERSION" version >/dev/null 2>&1; then
+            if curl -fsSL "https://registry.npmjs.org/steadyq/$VERSION" >/dev/null 2>&1; then
               break
             fi
             echo "not visible yet, attempt $attempt"
@@ -171,7 +173,11 @@ jobs:
           mkdir -p "$verify"
           cd "$verify"
           echo '{"name":"verify","private":true,"type":"module"}' > package.json
-          pnpm add "steadyq@$VERSION" pg --ignore-workspace --config.minimum-release-age=0
+          # A cache directory of its own, for the same reason. Verifying a publish against metadata
+          # fetched before that publish is not verifying anything.
+          pnpm add "steadyq@$VERSION" pg --ignore-workspace \
+            --config.minimum-release-age=0 \
+            --config.cache-dir="$RUNNER_TEMP/verify-cache"
           installed=$(node -p "require('./node_modules/steadyq/package.json').version")
           test "$installed" = "$VERSION" || {
             echo "registry served $installed, expected $VERSION" >&2
