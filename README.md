@@ -1,5 +1,13 @@
 # hookrelay
 
+> **Experimental. Nothing here is a stable release.**
+>
+> Versions are `0.x` and they mean it: interfaces can change without a deprecation path, and
+> `steadyq` is not recommended for production yet. The benchmark numbers in this repository are
+> provisional working notes, not a published comparison, and they have not been offered to
+> anybody or reviewed by anybody outside it. Read them as a record of what has been tried so
+> far, and please do not cite them.
+
 Reliable webhook delivery on PostgreSQL, with no other infrastructure.
 
 An event goes in over HTTP and comes out as a signed webhook that an independent implementation
@@ -22,7 +30,11 @@ appended to a day partitioned history, whose old partitions are dropped rather t
 **No transaction stays open across network I/O.** Claim in a short transaction, deliver outside
 any transaction, finish in another short one.
 
-That claim is checked rather than asserted. See [what has been measured](#what-has-been-measured).
+That claim is checked rather than asserted, and the checking found its limit. The hot table stays
+bounded while the queue is keeping up and while vacuum is allowed to work. Neither rule protects
+against something else in the database holding a transaction open, and under one that does, steadyq
+degrades like anything else would. What it does then is recover completely once the transaction
+goes away. See [what has been measured](#what-has-been-measured).
 
 ## How an event becomes a webhook
 
@@ -98,22 +110,23 @@ eight workers claim 200 jobs 684 times. Removing the lease fence lets a stalled 
 another worker's job. Removing any one of the three mechanisms behind per partition ordering
 makes the ordering test fail.
 
-**The third party harness.** The five chaos scenarios of the
-[long-horizon queue benchmark](https://github.com/hardbyte/postgresql-job-queue-benchmarking)
-have been run with steadyq against pg-boss and river, all three on one machine, same pinned
-Postgres 18.3, same session. steadyq held the offered 800 jobs/s through every cell with pickup
-p99 between 15 and 46 ms and its ready depth at zero.
+**The third party harness, provisionally.** The five chaos scenarios and one shortened pressure
+cell of the [long-horizon queue benchmark](https://github.com/hardbyte/postgresql-job-queue-benchmarking)
+have been run with steadyq against pg-boss and river, on one machine, one afternoon.
 
-Read [the run](docs/bench/2026-07-27-same-box-run.md) rather than that sentence. It says what the
-numbers do not support, why two cells were thrown away and re-run, which three defects in the
-harness had to be fixed before a crash could be measured at all, and why the pickup latency
-column compares integration choices before it compares engines.
+No number from that is quoted here on purpose. It is a working note, it has not been offered
+upstream or reviewed by anybody, and the document itself spends more words on what its numbers do
+not support than on what they do. If you want to know what happened, read
+[the run](docs/bench/2026-07-27-same-box-run.md), including the cell where pg-boss holds out more
+than twice as long as steadyq, the claim about the hot table that was withdrawn after four
+experiments failed to reproduce it, and the two cells thrown away for measuring the machine rather
+than the queue.
 
-**What has not been measured.** The four sustained-pressure scenarios, which is where the
-bounded hot table would be tested over hours rather than minutes: upstream runs them for 130 to
-370 minutes per system. And pgmq, the system closest to steadyq in contract, because its
-extension needs a different Postgres image. So steadyq has not yet been compared against its own
-contract class. See [ADR 8](docs/adr/0008-benchmark-methodology.md).
+**What has not been measured.** Three of the four pressure scenarios, which is where the bounded
+hot table would be tested over hours rather than minutes: upstream runs them for 130 to 370
+minutes per system. pgmq, the system closest to steadyq in contract, because its extension needs a
+different Postgres image, so steadyq has not been compared against its own contract class. And
+river at a load it can actually sustain. See [ADR 8](docs/adr/0008-benchmark-methodology.md).
 
 ## Running it
 

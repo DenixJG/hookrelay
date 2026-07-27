@@ -1,5 +1,15 @@
 # Benchmark run, 2026-07-27
 
+> **Provisional. Not a published result.**
+>
+> These are working notes from one machine on one afternoon, kept in the open because the
+> mistakes in them are the useful part. They have not been offered upstream, nobody outside this
+> repository has reviewed them, and several of the numbers are already qualified inside the
+> document as not supporting what they look like they support.
+>
+> The project is in `0.x` and still changing. Do not cite any of this, and do not use it to
+> choose a queue.
+
 A run of the [long-horizon PostgreSQL queue benchmark
 harness](https://github.com/hardbyte/postgresql-job-queue-benchmarking) with steadyq
 against pg-boss and river, on one machine, with everything disclosed.
