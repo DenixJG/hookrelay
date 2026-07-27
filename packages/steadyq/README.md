@@ -60,6 +60,26 @@ an expired lease already means the job is available again.
 one picks the job up, your `ack` returns `false` instead of deleting work that is no longer
 yours. Same for `nack`, which returns `lease-lost`, and `extendLease`, which returns `null`.
 
+### What the lease costs you when a worker dies
+
+Not having a reaper process is not free, and this is the bill. A job claimed by a worker that
+then dies is invisible to every other worker until its lease expires, so the delay on that job
+is up to `leaseMs`, however many workers are idle and waiting.
+
+That is measurable rather than theoretical. Running the
+[long-horizon benchmark harness](https://github.com/hardbyte/postgresql-job-queue-benchmarking)
+with every active connection terminated twice a second, pickup p99 in the phase after the
+terminations came out at exactly 30,000 ms across three separate runs, which was exactly the
+`leaseMs` in use. Throughput was unaffected: the queue still completed the full offered load,
+because the affected jobs were a small share of it. It is a tail latency cost, not a
+throughput cost.
+
+So `leaseMs` is a straight trade. Short means a crashed worker's jobs come back quickly and a
+slow worker loses its lease while still working, which is safe (the fence stops it acking) but
+wasteful. Long means the opposite. Pick it from how long your work actually takes, then decide
+whether the crash delay it implies is acceptable, and use `extendLease` for the outliers rather
+than sizing the lease for them.
+
 ## API
 
 | Call                                             | What it does                                                    |
