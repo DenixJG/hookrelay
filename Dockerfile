@@ -22,6 +22,7 @@ COPY apps/worker/package.json ./apps/worker/
 COPY apps/e2e/package.json ./apps/e2e/
 COPY apps/bench/package.json ./apps/bench/
 COPY apps/bench-adapter/package.json ./apps/bench-adapter/
+COPY apps/retention/package.json ./apps/retention/
 RUN pnpm install --frozen-lockfile
 
 COPY . .

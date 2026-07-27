@@ -13,7 +13,43 @@ describe('loadConfig', () => {
       deliveryTimeoutMs: 10_000,
       maxEventBytes: 262_144,
       metricsPort: 9464,
+      historyRetentionDays: 30,
+      attemptRetentionDays: 30,
+      // The design publishes this number because the IETF draft asks implementations to state
+      // one, so the default is not free to drift without the documentation moving too.
+      idempotencyRetentionHours: 24,
+      retentionIntervalMs: 3_600_000,
     });
+  });
+
+  it('reads the retention windows from the environment', () => {
+    const config = loadConfig({
+      ...minimal,
+      HISTORY_RETENTION_DAYS: '7',
+      ATTEMPT_RETENTION_DAYS: '14',
+      IDEMPOTENCY_RETENTION_HOURS: '48',
+      RETENTION_INTERVAL_MS: '900000',
+    });
+    expect(config.historyRetentionDays).toBe(7);
+    expect(config.attemptRetentionDays).toBe(14);
+    expect(config.idempotencyRetentionHours).toBe(48);
+    expect(config.retentionIntervalMs).toBe(900_000);
+  });
+
+  it('takes a zero interval, which means sweep once and exit', () => {
+    // Zero is the only value with a second meaning, so it has to be reachable. A cron entry or a
+    // CronJob wants one sweep, not a process that stays.
+    expect(loadConfig({ ...minimal, RETENTION_INTERVAL_MS: '0' }).retentionIntervalMs).toBe(0);
+  });
+
+  it('refuses a retention window of zero days', () => {
+    // Zero days would mean deleting today's rows, which is not retention.
+    expect(() => loadConfig({ ...minimal, HISTORY_RETENTION_DAYS: '0' })).toThrow(
+      /HISTORY_RETENTION_DAYS/,
+    );
+    expect(() => loadConfig({ ...minimal, IDEMPOTENCY_RETENTION_HOURS: '0' })).toThrow(
+      /IDEMPOTENCY_RETENTION_HOURS/,
+    );
   });
 
   it('refuses to start without a database url', () => {

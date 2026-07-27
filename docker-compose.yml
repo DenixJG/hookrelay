@@ -46,3 +46,20 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+  retention:
+    build: .
+    command: ['pnpm', '--filter', '@hookrelay/retention', 'start']
+    environment:
+      DATABASE_URL: postgres://postgres:steadyq@postgres:5432/steadyq
+      LOG_LEVEL: info
+      # Its own process rather than a loop inside the worker. Retention is never urgent and
+      # always mandatory, so stopping deliveries to look at a problem should not also stop it.
+      # Set RETENTION_INTERVAL_MS=0 to sweep once and exit, which is what a cron wants.
+      RETENTION_INTERVAL_MS: '3600000'
+      HISTORY_RETENTION_DAYS: '30'
+      ATTEMPT_RETENTION_DAYS: '30'
+      IDEMPOTENCY_RETENTION_HOURS: '24'
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
