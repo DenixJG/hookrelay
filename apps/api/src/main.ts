@@ -61,4 +61,9 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   });
 }
 
+// Wait for the scrape endpoint before accepting traffic. A process that answers requests while
+// its own metrics refuse connections is the shape of an incident where the dashboards are blank
+// exactly when they are needed.
+await metrics.ready;
+
 await app.listen({ port: config.port, host: '0.0.0.0' });
