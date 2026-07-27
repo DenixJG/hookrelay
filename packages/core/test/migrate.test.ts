@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { migrateCore } from '../src/migrate.ts';
+import { CORE_MIGRATIONS } from '../src/schema.ts';
 import { setupDatabase } from './helpers/db.ts';
 
 describe('migrateCore', () => {
@@ -34,11 +35,13 @@ describe('migrateCore', () => {
   });
 
   it('is idempotent and reports the version it applied', async () => {
-    await expect(migrateCore(db.pool, db.schema)).resolves.toBe(2);
+    // Derived rather than written down, so adding a migration does not need this edited.
+    const latest = CORE_MIGRATIONS[CORE_MIGRATIONS.length - 1]!.version;
+    await expect(migrateCore(db.pool, db.schema)).resolves.toBe(latest);
     const applied = await db.pool.query<{ version: number }>(
       `SELECT version FROM hookrelay_migrations ORDER BY version`,
     );
-    expect(applied.rows.map((r) => r.version)).toEqual([1, 2]);
+    expect(applied.rows.map((r) => r.version)).toEqual(CORE_MIGRATIONS.map((m) => m.version));
   });
 
   it('adds the circuit breaker columns to subscriptions', async () => {

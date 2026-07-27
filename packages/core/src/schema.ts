@@ -124,7 +124,25 @@ ALTER TABLE hookrelay_subscriptions
     ADD COLUMN IF NOT EXISTS quarantine_level     int NOT NULL DEFAULT 0;
 `;
 
+/**
+ * Retention needs an index to stand on.
+ *
+ * Purging idempotency records is a DELETE rather than a partition drop, and it cannot be
+ * anything else: Postgres refuses a unique constraint on a partitioned table unless the
+ * constraint covers the partition key, so partitioning by created_at would mean a primary key
+ * of (tenant_id, key, created_at). That allows the same key in two partitions, which is
+ * precisely what this table exists to prevent. See ADR 10.
+ *
+ * Without this index the delete is a sequential scan of a table with no upper bound on its
+ * size, which is the opposite of what a retention job should cost.
+ */
+const V3 = `
+CREATE INDEX IF NOT EXISTS hookrelay_idempotency_by_created_at
+    ON hookrelay_idempotency (created_at);
+`;
+
 export const CORE_MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: V1 },
   { version: 2, sql: V2 },
+  { version: 3, sql: V3 },
 ];
