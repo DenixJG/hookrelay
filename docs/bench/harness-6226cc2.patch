@@ -133,7 +133,7 @@ index b807738..b4444a8 100644
 +    "steadyq",
 +]
 diff --git a/bench_harness/replica_pool.py b/bench_harness/replica_pool.py
-index 6d59acc..bb6aa19 100644
+index 6d59acc..e0ce322 100644
 --- a/bench_harness/replica_pool.py
 +++ b/bench_harness/replica_pool.py
 @@ -89,6 +89,19 @@ LaunchFn = Callable[
@@ -179,6 +179,41 @@ index 6d59acc..bb6aa19 100644
          self._terminate_slot(slot, signal_type=_signal.SIGKILL, timeout_s=timeout_s)
  
      def restart_worker(
+@@ -352,11 +381,32 @@ class ReplicaPool:
+             except subprocess.TimeoutExpired:
+                 print(
+                     f"[{self.system}] replica {slot.instance_id} did not exit "
+-                    f"within shared grace; escalating to SIGKILL",
++                    f"within shared grace, escalating to SIGKILL",
+                     file=sys.stderr,
+                 )
++                # Same reason as kill_worker: SIGKILL to a `docker run` client cannot be
++                # proxied into the container, so escalating on the client alone leaves the
++                # adapter running and this wait() never returns. That wedged a run for two
++                # hours when pgboss-bench's `boss.stop({graceful: true})` handler outlived
++                # its grace window under load.
++                name = _docker_container_name(proc)
++                if name is not None:
++                    subprocess.run(
++                        ["docker", "kill", "--signal", "KILL", name],
++                        stdout=subprocess.DEVNULL,
++                        stderr=subprocess.DEVNULL,
++                        check=False,
++                        timeout=30,
++                    )
+                 proc.kill()
+-                proc.wait()
++                try:
++                    proc.wait(timeout=30)
++                except subprocess.TimeoutExpired:
++                    print(
++                        f"[{self.system}] replica {slot.instance_id} would not die; "
++                        f"abandoning the handle rather than blocking the run",
++                        file=sys.stderr,
++                    )
+         if slot.tailer is not None:
+             slot.tailer.join(timeout=2.0)
+         # Clear the handle so subsequent checks don't see a stale pid.
 diff --git a/bench_harness/versions.py b/bench_harness/versions.py
 index 652b79e..c40850b 100644
 --- a/bench_harness/versions.py
