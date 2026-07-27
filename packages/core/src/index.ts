@@ -90,3 +90,8 @@ export {
   type SubscriptionHealth,
   type TableHealth,
 } from './metrics.ts';
+export {
+  dropAttemptPartitionsBefore,
+  IDEMPOTENCY_PURGE_BATCH,
+  purgeIdempotencyBefore,
+} from './retention.ts';

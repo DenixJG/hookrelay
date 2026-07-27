@@ -15,6 +15,7 @@ record superseding the old one, so the reasoning stays readable in order.
 | [0007](0007-ingestion-idempotency.md) | Ingestion idempotency, and the transactional outbox             |
 | [0008](0008-benchmark-methodology.md) | Benchmark methodology, and success declared before measuring    |
 | [0009](0009-supply-chain.md)          | pnpm only, and the supply chain posture                         |
+| [0010](0010-retention.md)             | Retention, and the one table that has to be deleted from        |
 
 Three of these are worth reading even if you skip the rest, because each one records a design
 that was wrong first and says how it was found out: [0005](0005-ssrf-defence.md) on the
