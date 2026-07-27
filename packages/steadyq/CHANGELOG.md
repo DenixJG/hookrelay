@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.3
+
+Documentation only again, and the reason is worth a version number: the README now says out loud
+that this is experimental, that the major staying at zero means the interface can change without
+a deprecation path, and that it is not recommended for production.
+
+The distinction it draws is the one that was missing. This package is tested, and being tested is
+not the same as being proven. It has run on one developer machine and in CI, never under a real
+workload for a sustained period, and any performance figure attached to it is a provisional
+working note rather than a published measurement.
+
+Nothing in the code changed between 0.1.2 and this.
+
 ## 0.1.2
 
 Documentation only. No change to the code, and no reason to upgrade unless you want the
