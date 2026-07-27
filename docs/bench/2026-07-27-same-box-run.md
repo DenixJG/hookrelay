@@ -240,6 +240,106 @@ system's run. Same harness bug as the restart cell, third appearance.
 Three hundred idle connections is not a load, it is a seat count, and all three systems have
 their own pool well inside what the harness's `max_connections = 400` leaves. Nothing moves.
 
+## The cell this project exists for: a held transaction
+
+Everything above is chaos scenarios. This one is the thesis. A third party opens a transaction,
+takes an XID and sits there, so the cluster xmin stops advancing and autovacuum can reclaim
+nothing newer than that snapshot. It is the failure mode named in the first paragraph of the
+README, and here it is arriving from outside the queue rather than from the queue's own doing.
+
+Phases are 2 minutes of warmup, 8 clean, 15 with the transaction held, 10 of recovery. Upstream
+runs 10/60/60/30, so this is roughly a quarter of it and says nothing about hours.
+
+### steadyq degrades badly, then recovers completely
+
+| into the held phase | completions | pickup p99 | ready depth |
+| ------------------- | ----------: | ---------: | ----------: |
+| start               |       796/s |      18 ms |          20 |
+| 2 min               |       803/s |     168 ms |          40 |
+| 4 min               |       800/s |     418 ms |         243 |
+| **6 min**           |   **669/s** |  **1.3 s** |   **1,076** |
+| 8 min               |       511/s |     18.3 s |      14,764 |
+| 14 min              |       384/s |     36.1 s |     128,681 |
+
+Throughput holds for the first five minutes while latency climbs an order of magnitude, then
+gives way. The knee is at 355 seconds into the phase. By the end the queue is offered 800/s,
+completes 384/s and has 149,669 jobs waiting.
+
+Postgres-side, over the same window, autovacuum ran twelve times and reclaimed nothing, which is
+what a pinned horizon means:
+
+| into the held phase |    live |      dead |  table |
+| ------------------- | ------: | --------: | -----: |
+| 2 min               |     549 |   209,521 |  71 MB |
+| 5 min               |     507 |   477,492 | 163 MB |
+| 8 min               |  14,646 |   738,494 | 256 MB |
+| 14 min              | 142,175 | 1,123,226 | 428 MB |
+
+Then the holder leaves:
+
+| after release | completions | pickup p99 | ready depth |      dead |  table |
+| ------------- | ----------: | ---------: | ----------: | --------: | -----: |
+| +1 min        |     1,376/s |     36.1 s |     147,261 | 1,379,466 | 487 MB |
+| +2 min        | **3,308/s** |     36.1 s |       3,145 |    96,843 | 513 MB |
+| +3 min        |       799/s |  **18 ms** |       **0** |    66,660 | 416 MB |
+
+Depth reaches zero 65 seconds after release. The drain peaks at 3,308/s, which is within a
+whisker of the 3,400/s a separate probe measured as this adapter's ceiling with 32 workers, so
+it recovers at the fastest rate it has. Dead tuples fall to 6% of their peak in one minute of
+autovacuum being allowed to work again.
+
+The table keeps shrinking after that, sampled once a minute for the rest of the recovery:
+
+| after release |   dead |  table |
+| ------------- | -----: | -----: |
+| +2 min        | 96,843 | 513 MB |
+| +3 min        | 66,660 | 416 MB |
+| +6 min        | 66,736 | 217 MB |
+| +9 min        | 67,251 | 106 MB |
+
+So the space does come back, over minutes rather than at once, as autovacuum truncates trailing
+empty pages across successive passes. 487 MB at the peak down to 106 MB, against the 71 MB the
+table held early in the phase. Dead tuples settle at a steady 67,000, which is the working churn
+of a queue running at 800/s between vacuums rather than anything left over.
+
+Worth knowing for monitoring: a check on `pg_total_relation_size` will show the table large for
+several minutes after the incident is over and the queue is already healthy again. Alerting on
+size alone would page somebody about a problem that has finished.
+
+### What that means for the claim, stated carefully
+
+The README's second rule is that no transaction stays open across network I/O. That rule is
+about what the queue does, and the queue keeps it. This cell breaks it from outside, and the
+honest reading is:
+
+**steadyq is not immune to somebody else pinning the horizon.** It degrades, and past a knee it
+degrades hard. Nothing about deleting finished jobs prevents that, because the dead tuples the
+deletes produce are exactly what cannot be reclaimed while the horizon is held.
+
+**It recovers completely and at full speed** the moment the horizon is released, with no
+intervention, no manual vacuum and no lost work.
+
+So the property worth claiming is not immunity. It is that the damage is bounded by the length
+of the incident rather than persisting after it, and that a backlog of 150,000 jobs costs about
+a minute to clear.
+
+### An earlier experiment in this document got this wrong
+
+The section above about a collapse that turned out to be the box includes a probe concluding
+that dead tuples do not slow the claim: 100,000 rows with 200,000 dead tuples drained at the
+same rate as a clean table.
+
+That probe is not wrong, and it does not apply here. Its dead tuples were reclaimable, and there
+were 200,000 of them in a 103 MB table. This cell reaches 1,379,466 in 487 MB with vacuum unable
+to touch any of them. The probe did not reproduce the condition that matters, which is why it
+found nothing, and quoting it as evidence that bloat is harmless to this queue would be a misuse
+of it.
+
+What is established here is a correlation: throughput falls as unreclaimable dead tuples
+accumulate, monotonically, across fifteen minutes. The mechanism is plausible and is not
+demonstrated. A probe that holds its own transaction while measuring claim cost would settle it,
+and has not been run.
+
 ## The live set, which is the whole bet
 
 The claim this project makes is that finished jobs leave the hot table, so the working set does
