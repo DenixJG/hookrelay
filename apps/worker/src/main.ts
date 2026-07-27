@@ -8,10 +8,14 @@ import {
 import { startMetrics, startTracing } from '@hookrelay/telemetry';
 import { createQueue } from 'steadyq';
 import { runOnce, type DeliveryLogEvent } from './loop.ts';
+import { DEFAULT_RUN_LOOP, runLoop } from './run.ts';
 
-const IDLE_PAUSE_MS = 1_000;
 const BATCH = 20;
 const LEASE_MS = 30_000;
+
+function logLine(event: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
+}
 
 const config = loadConfig(process.env);
 
@@ -21,7 +25,12 @@ if (config.unsafeAllowLocalTargets) {
   );
 }
 
-const pool = createPool(config);
+const pool = createPool(config, (error) => {
+  // An idle client failed. Nothing is awaiting it, so this is the only place it can be
+  // seen, and without a listener here pg would throw it out of the event loop and end
+  // the process.
+  logLine({ event: 'pool_error', message: error.message });
+});
 await migrateCore(pool);
 
 const tracing = startTracing({ serviceName: 'hookrelay-worker' });
@@ -50,7 +59,7 @@ const deps = {
   now: (): Date => new Date(),
   tracing,
   log: (event: DeliveryLogEvent): void => {
-    process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
+    logLine({ ...event });
   },
 };
 
@@ -65,12 +74,22 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   });
 }
 
-while (running) {
-  const summary = await runOnce(deps, { limit: BATCH, leaseMs: LEASE_MS, workerId });
-  if (summary.claimed === 0) {
-    await new Promise((resolve) => setTimeout(resolve, IDLE_PAUSE_MS));
-  }
-}
+await runLoop(
+  {
+    tick: () => runOnce(deps, { limit: BATCH, leaseMs: LEASE_MS, workerId }),
+    running: () => running,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    onError: (error, consecutive, waitMs) => {
+      logLine({
+        event: 'tick_failed',
+        consecutive,
+        waitMs,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    },
+  },
+  DEFAULT_RUN_LOOP,
+);
 
 await metrics.shutdown();
 await tracing.shutdown();

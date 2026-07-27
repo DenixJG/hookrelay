@@ -1,0 +1,198 @@
+name: publish
+
+# Publishing steadyq to npm through trusted publishing, so no long lived token exists
+# anywhere. GitHub mints a short lived OIDC token for this workflow, npm exchanges it for a
+# publish token scoped to this package, and provenance is attached automatically.
+#
+# The filename matters: npm's trusted publisher config names this file, and a rename breaks
+# the trust without breaking anything else, which is a confusing way to fail.
+
+on:
+  release:
+    types: [published]
+  # Runs every gate and stops before publishing. Use it to prove the pipeline works without
+  # spending a version number on finding out.
+  workflow_dispatch:
+
+concurrency:
+  group: publish-steadyq
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # Self hosted runners cannot do trusted publishing, so this stays on a GitHub runner.
+    environment: npm-publish
+    permissions:
+      # The whole point. Without id-token there is no OIDC token to exchange.
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Read the version being published
+        id: version
+        run: |
+          version=$(node -p "require('./packages/steadyq/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Package version: $version"
+
+      # A release cut from the wrong commit, or a version bump that never got committed,
+      # would otherwise publish something the tag does not describe.
+      - name: Tag and package version must agree
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "Release tag $TAG does not match package version $VERSION" >&2
+            exit 1
+          fi
+          echo "$TAG matches the package"
+
+      - name: Refuse a version that is already on the registry
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          # A manual run is for exercising the gates, and the version in the tree is normally
+          # the one already published. Failing on that would make the dry run unusable at
+          # exactly the moment it is worth having.
+          IS_RELEASE: ${{ github.event_name == 'release' }}
+        run: |
+          # The registry would reject it anyway. Failing here says why in one line instead
+          # of in a wall of npm error output.
+          if pnpm view "steadyq@$VERSION" version >/dev/null 2>&1; then
+            if [ "$IS_RELEASE" = "true" ]; then
+              echo "steadyq@$VERSION is already published" >&2
+              exit 1
+            fi
+            echo "steadyq@$VERSION is already published, which is expected on a manual run"
+          else
+            echo "steadyq@$VERSION is new"
+          fi
+
+      - name: Check the exact commit being published
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm --filter steadyq test
+
+      # This gate exists because of a real defect. 0.1.0 shipped with @types/pg as a dev
+      # dependency, so its own .d.ts files did not resolve for anyone installing it, and
+      # nothing in the repository could catch that: the workspace has those types available
+      # everywhere. Packing and consuming the tarball from outside the workspace is the only
+      # thing that would have caught it, so it runs before every publish now.
+      - name: Consume the tarball from outside the workspace
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # pack runs prepack, which is the real build, so the tarball is what a consumer
+          # would download rather than whatever the workspace happens to have lying around.
+          (cd packages/steadyq && pnpm pack --pack-destination "$RUNNER_TEMP")
+          tarball="$RUNNER_TEMP/steadyq-$VERSION.tgz"
+          test -f "$tarball" || { echo "no tarball at $tarball" >&2; exit 1; }
+
+          echo "--- tarball contents ---"
+          tar -tzf "$tarball" | sort
+
+          consumer="$RUNNER_TEMP/consumer"
+          mkdir -p "$consumer"
+          cd "$consumer"
+          echo '{"name":"consumer","private":true,"type":"module"}' > package.json
+          cat > tsconfig.json <<'JSON'
+          {
+            "compilerOptions": {
+              "strict": true,
+              "module": "nodenext",
+              "moduleResolution": "nodenext",
+              "target": "es2023",
+              "noEmit": true,
+              "skipLibCheck": false
+            }
+          }
+          JSON
+          cat > index.ts <<'TS'
+          import { createQueue, type Job } from 'steadyq';
+
+          export async function drain(q: ReturnType<typeof createQueue>): Promise<void> {
+            const jobs: Job[] = await q.claim('deliveries', {
+              limit: 5,
+              leaseMs: 30_000,
+              workerId: 'w1',
+            });
+            for (const job of jobs) {
+              await q.ack(job);
+            }
+          }
+          TS
+
+          # A freshly packed tarball has no release age, and the age policy would reject its
+          # dependencies for being newer than the workspace floor allows. Neither check is
+          # meaningful against a local file.
+          pnpm add "$tarball" pg typescript --ignore-workspace --config.minimum-release-age=0
+          # skipLibCheck stays off on purpose: the point is to compile steadyq's own
+          # declarations, which is exactly what a consumer does and what 0.1.0 failed.
+          ./node_modules/.bin/tsc --noEmit
+          echo "the published shape compiles for a consumer"
+
+      - name: Publish
+        if: github.event_name == 'release'
+        # --no-git-checks because a release checkout is a detached HEAD, so pnpm's
+        # publish-branch guard has no branch to compare and refuses. That guard is a local
+        # safety net against publishing from a feature branch, and the release trigger plus
+        # the tag check above replace it here.
+        run: pnpm --filter steadyq publish --access public --no-git-checks
+
+      - name: Install the published version from the registry
+        if: github.event_name == 'release'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The registry is eventually consistent right after a publish, so give it a moment
+          # rather than failing a good release on a read that was too early.
+          for attempt in 1 2 3 4 5 6; do
+            if pnpm view "steadyq@$VERSION" version >/dev/null 2>&1; then
+              break
+            fi
+            echo "not visible yet, attempt $attempt"
+            sleep 10
+          done
+
+          verify="$RUNNER_TEMP/verify"
+          mkdir -p "$verify"
+          cd "$verify"
+          echo '{"name":"verify","private":true,"type":"module"}' > package.json
+          pnpm add "steadyq@$VERSION" pg --ignore-workspace --config.minimum-release-age=0
+          installed=$(node -p "require('./node_modules/steadyq/package.json').version")
+          test "$installed" = "$VERSION" || {
+            echo "registry served $installed, expected $VERSION" >&2
+            exit 1
+          }
+          echo "steadyq@$VERSION installs from the registry"
+
+      - name: Report what provenance the registry recorded
+        if: github.event_name == 'release'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Informational. Trusted publishing attaches provenance without being asked, and a
+          # missing attestation is worth seeing in the log rather than worth failing on,
+          # since the package itself is fine either way.
+          curl -fsSL "https://registry.npmjs.org/steadyq/$VERSION" \
+            | node -e "
+              let raw = '';
+              process.stdin.on('data', (c) => (raw += c));
+              process.stdin.on('end', () => {
+                const meta = JSON.parse(raw);
+                console.log('attestations:', JSON.stringify(meta.dist?.attestations ?? null));
+              });
+            "

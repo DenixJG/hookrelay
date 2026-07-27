@@ -1,108 +1,126 @@
-# hookrelay, documento de diseño
+# hookrelay, design document
 
-Fecha: 2026-07-25
-Estado: aprobado, pendiente de plan de implementación
-Autor: Rafael Popescu
+Date: 2026-07-25
+Status: **historical.** This is the design as it stood before a line of code was written.
+Author: Rafael Popescu
 
-## 1. Resumen
+> **Read this as a record, not as documentation.** It is kept because the interesting part of
+> a project is not the design that turned out right, it is the design that turned out wrong and
+> how that was found out. What the system actually does is in the
+> [architecture decision records](../adr/), and where those disagree with this document, this
+> document is the one that was wrong.
+>
+> Three places to look, because they are the ones worth the detour:
+>
+> - **Section 5.4** says per partition ordering is achieved with an advisory lock. It is not.
+>   The lock releases when the statement commits, so it holds a partition for the duration of
+>   the claim and not while a worker processes the job. It took two statements in one
+>   transaction and two more corrections to get right. See
+>   [ADR 6](../adr/0006-partition-ordering.md).
+> - **Section 8** describes resolving the address before connecting, which is correct and
+>   insufficient. undici ignores Node's `http.Agent` and resolves the hostname again when it
+>   opens the socket, so the validated address is never the one connected to. See
+>   [ADR 5](../adr/0005-ssrf-defence.md).
+> - **Section 6.2** does not notice that reserving an idempotency key cannot happen inside the
+>   transaction it guards, because the in flight row would be invisible until commit and the
+>   conflict answer could never fire. See [ADR 7](../adr/0007-ingestion-idempotency.md).
+>
+> The file tree in section 4, the phase plan in section 13 and the twelve week budget also
+> describe a shape the project grew out of. Nothing below has been edited to look better in
+> hindsight.
 
-`hookrelay` es un servicio de entrega de webhooks con garantías explícitas, construido
-sobre PostgreSQL como única dependencia de infraestructura. De él se extrae `steadyq`,
-una librería publicable en npm: una cola de trabajos duradera sobre Postgres que no sabe
-nada de webhooks.
+## 1. Summary
 
-El proyecto es una pieza de portafolio orientada a puestos senior. El objetivo no es
-conseguir usuarios, sino aguantar la lectura de alguien que conozca el dominio. Eso
-condiciona todas las decisiones. Cada garantía se enuncia, se documenta su límite y se
-verifica con un test o con una medición.
+`hookrelay` is a webhook delivery service with explicit guarantees, built on PostgreSQL as its
+only infrastructure dependency. `steadyq` is extracted from it as a publishable npm package: a
+durable job queue on Postgres that knows nothing about webhooks.
 
-## 2. La apuesta
+The project is a portfolio piece aimed at senior roles. The goal is not to acquire users, it is
+to survive being read by somebody who knows the domain. That shapes every decision. Each
+guarantee is stated, its limit is documented, and it is verified by a test or a measurement.
 
-Las colas de trabajos sobre Postgres no suelen fallar por falta de rendimiento. Fallan
-porque se acumulan tuplas muertas. Hay casos publicados de degradación severa, con
-cientos de miles de tuplas muertas y bloqueos de cientos de milisegundos en cuestión de
-minutos, y el mecanismo dominante no es el volumen de la cola sino el horizonte MVCC
-anclado por transacciones largas. La contención de MultiXact SLRU y el volumen de WAL
-agravan el problema pero no lo causan.
+## 2. The bet
 
-Así que la apuesta del proyecto no es "Postgres escala más de lo que crees", que es la
-versión ingenua. Es esta:
+Postgres backed job queues do not usually fail for lack of throughput. They fail because dead
+tuples accumulate. There are published cases of severe degradation, hundreds of thousands of
+dead tuples and lock waits of hundreds of milliseconds within minutes, and the dominant
+mechanism is not the volume of the queue but the MVCC horizon pinned by long transactions.
+MultiXact SLRU contention and WAL volume make it worse but do not cause it.
 
-> Una cola cuya tabla caliente está acotada por construcción, y que nunca mantiene una
-> transacción abierta durante trabajo de red, no entra en esa espiral.
+So the bet is not "Postgres scales further than you think", which is the naive version. It is
+this:
 
-Las dos cláusulas son requisitos de diseño, no aspiraciones. La sección 5 explica cómo se
-materializan. Y en lugar de afirmarlo, se mide con un arnés de benchmarking de terceros,
-porque un benchmark propio no convence a nadie.
+> A queue whose hot table is bounded by construction, and which never holds a transaction open
+> across network work, does not enter that spiral.
 
-## 3. Alcance
+Both clauses are design requirements, not aspirations. Section 5 explains how they are
+realised. And rather than asserting it, it is measured with a third party benchmarking harness,
+because a benchmark of one's own convinces nobody.
 
-Dentro:
+## 3. Scope
 
-- Ingesta de eventos con idempotencia, registro de suscripciones, entrega firmada,
-  reintentos, cortacircuitos, DLQ, API de administración y observabilidad.
-- `steadyq` como paquete independiente, con documentación propia y publicación en npm.
-- Adaptador para un arnés de benchmarking público, con los resultados publicados.
+In:
 
-Fuera, y a propósito:
+- Event ingestion with idempotency, subscription registry, signed delivery, retries, circuit
+  breaking, a dead letter queue, an admin API and observability.
+- `steadyq` as a standalone package, with its own documentation, published to npm.
+- An adapter for a public benchmarking harness, with the results published.
 
-- Interfaz web. Esto es backend. Un panel restaría tiempo del núcleo sin demostrar nada
-  de lo que interesa demostrar.
-- Demo pública desplegada. Se entrega como repositorio que arranca con
-  `docker compose up`.
-- Multi-región, sharding entre bases o cualquier forma de escalado horizontal del
-  almacenamiento. Queda como límite documentado, no como funcionalidad pendiente.
-- Autenticación de usuarios más allá de claves de API por tenant. No es donde está el
-  problema interesante.
+Out, deliberately:
 
-## 4. Arquitectura
+- A web interface. This is backend. A dashboard would take time from the core without
+  demonstrating anything worth demonstrating.
+- A deployed public demo. It ships as a repository that starts with `docker compose up`.
+- Multi region, sharding across databases, or any form of horizontal scaling of storage. That
+  stays a documented limit rather than pending work.
+- User authentication beyond API keys per tenant. Not where the interesting problem is.
 
-Monorepo con pnpm workspaces. npm no está soportado: el campo `packageManager` hace que
-corepack lo rechace. La configuración del workspace añade dos mitigaciones de cadena de
-suministro, porque instalar dependencias es hoy el punto más blando de cualquier proyecto
-Node. Los scripts de ciclo de vida de las dependencias están bloqueados por defecto
-(`onlyBuiltDependencies` vacío) y se ignoran las versiones publicadas hace menos de tres
-días (`minimumReleaseAge`), que es la ventana en la que se detectan y retiran casi todas
-las publicaciones maliciosas.
+## 4. Architecture
+
+A monorepo with pnpm workspaces. npm is not supported: the `packageManager` field makes corepack
+reject it. The workspace configuration adds two supply chain mitigations, because installing
+dependencies is now the softest point of any Node project. Dependency lifecycle scripts are
+blocked by default (an empty `onlyBuiltDependencies`) and versions published less than three
+days ago are ignored (`minimumReleaseAge`), which is the window in which almost every malicious
+publish is detected and pulled.
 
 ```
 packages/
-  steadyq/          Cola duradera sobre Postgres. Publicable. Sin noción de webhooks.
+  steadyq/          Durable queue on Postgres. Publishable. No notion of webhooks.
 apps/
-  api/              Fastify: ingesta de eventos y administración.
-  worker/           Entrega: firma, política de reintentos, cortacircuitos.
+  api/              Fastify: event ingestion and administration.
+  worker/           Delivery: signing, retry policy, circuit breaking.
 bench/
-  adapter/          Adaptador de steadyq para el arnés público.
-  sink/             Receptor sumidero y receptor hostil.
-docs/adr/           Decisiones de arquitectura.
+  adapter/          steadyq adapter for the public harness.
+  sink/             Sink receiver and hostile receiver.
+docs/adr/           Architecture decisions.
 ```
 
-Tres procesos y un solo motor de datos. La frontera que sostiene el proyecto es que
-`steadyq` no importa nada de `hookrelay`. Si esa dependencia apareciera, la extracción a
-npm sería una ficción, así que se verifica con una regla de lint sobre las importaciones
-en lugar de confiar en la buena voluntad.
+Three processes and one data engine. The boundary that holds the project together is that
+`steadyq` imports nothing from `hookrelay`. If that dependency appeared, the extraction to npm
+would be a fiction, so it is enforced with a lint rule over imports rather than trusted to good
+intentions.
 
-## 5. steadyq: modelo de datos y contrato
+## 5. steadyq: data model and contract
 
-### 5.1 El contrato es un visibility timeout, no una máquina de estados
+### 5.1 The contract is a visibility timeout, not a state machine
 
-Un trabajo es reclamable cuando `available_at <= ahora`. Reclamarlo consiste en desplazar
-`available_at` hacia el futuro por la duración del lease. Nada más.
+A job is claimable when `available_at <= now`. Claiming means pushing `available_at` into the
+future by the lease duration. Nothing else.
 
-Esto se prefiere a una columna de estado explícita por tres razones concretas:
+This is preferred to an explicit state column for three concrete reasons:
 
-1. No hace falta un proceso recuperador de leases caducados. Que un lease expire ya es
-   que el trabajo vuelva a estar disponible. Un worker muerto no deja nada que rescatar,
-   lo cual elimina un proceso entero del sistema.
-2. Una sola columna gobierna la reclamabilidad, así que el índice caliente tiene un único
-   propósito y la actualización de reclamo es estrecha.
-3. Es el mismo contrato que SQS, así que la semántica resulta familiar sin necesidad de
-   explicarla.
+1. No reaper process for expired leases is needed. A lease expiring already means the job is
+   available again. A dead worker leaves nothing to rescue, which removes an entire process from
+   the system.
+2. One column governs claimability, so the hot index has a single purpose and the claiming
+   update is narrow.
+3. It is the same contract as SQS, so the semantics are familiar without explaining them.
 
-`leased_by` y `leased_at` existen solo como información para la API de administración. No
-participan en la decisión de reclamar.
+`leased_by` and `leased_at` exist only as information for the admin API. They take no part in
+the decision to claim.
 
-### 5.2 Esquema
+### 5.2 Schema
 
 ```sql
 CREATE TABLE steadyq_jobs (
@@ -119,15 +137,15 @@ CREATE TABLE steadyq_jobs (
     enqueued_at   timestamptz NOT NULL
 );
 
--- Índice caliente, con un único propósito: el orden de reclamo.
+-- The hot index, with a single purpose: the claim ordering.
 CREATE INDEX steadyq_jobs_claim ON steadyq_jobs (queue, available_at, id);
 
--- Deduplicación opcional, mientras el trabajo siga vivo.
+-- Optional deduplication, while the job is still alive.
 CREATE UNIQUE INDEX steadyq_jobs_dedupe ON steadyq_jobs (queue, dedupe_key)
     WHERE dedupe_key IS NOT NULL;
 
--- La tabla caliente es pequeña por construcción, así que conviene que autovacuum actúe
--- con umbrales absolutos bajos en vez de con la escala relativa por defecto.
+-- The hot table is small by construction, so autovacuum should act on low absolute
+-- thresholds rather than on the default relative scale factor.
 ALTER TABLE steadyq_jobs SET (
     autovacuum_vacuum_scale_factor  = 0.0,
     autovacuum_vacuum_threshold     = 200,
@@ -137,8 +155,8 @@ ALTER TABLE steadyq_jobs SET (
 );
 ```
 
-El historial es una tabla append-only particionada por rango temporal, y sus particiones
-antiguas se sueltan con `DROP` en lugar de borrarse fila a fila:
+The history is an append only table partitioned by time range, whose old partitions are dropped
+rather than deleted row by row:
 
 ```sql
 CREATE TABLE steadyq_history (
@@ -152,10 +170,10 @@ CREATE TABLE steadyq_history (
 ) PARTITION BY RANGE (finished_at);
 ```
 
-`DROP PARTITION` no genera tuplas muertas. Un `DELETE` de retención sí, y ahí está la
-diferencia entre una tabla que sigue sana después de meses y una que no.
+`DROP PARTITION` produces no dead tuples. A retention `DELETE` does, and that is the difference
+between a table still healthy after months and one that is not.
 
-### 5.3 Reclamo
+### 5.3 Claiming
 
 ```sql
 UPDATE steadyq_jobs SET
@@ -173,30 +191,28 @@ WHERE id IN (
 RETURNING *;
 ```
 
-El reclamo va en lote para amortizar el coste del escaneo del índice entre varios
-trabajos, y ocurre en una transacción que se abre y se cierra sin hacer nada más.
+Claiming happens in batches to amortise the index scan across several jobs, inside a transaction
+that opens and closes without doing anything else.
 
-El tiempo entra como parámetro `$now` en vez de usar `now()`. Eso es lo que permite que
-los tests de expiración de lease y de backoff sean deterministas sin un solo `sleep`. El
-reloj se inyecta desde JavaScript y la base de datos no tiene opinión propia sobre qué
-hora es.
+Time arrives as the `$now` parameter rather than through `now()`. That is what makes the lease
+expiry and backoff tests deterministic without a single `sleep`. The clock is injected from
+JavaScript and the database holds no opinion of its own about what time it is.
 
-### 5.4 Orden por clave de partición
+### 5.4 Ordering by partition key
 
-Cuando una cola exige orden por suscriptor, `SKIP LOCKED` no basta, porque puede entregar
-dos trabajos de la misma clave a dos workers al mismo tiempo. La restricción que hace
-falta es global ("nunca más de un trabajo en vuelo por clave de partición") y para eso el
-primitivo adecuado son los locks de aviso. Durante el reclamo se exige
-`pg_try_advisory_xact_lock(hashtext(partition_key))`, y los trabajos cuya clave ya está
-tomada se dejan para la siguiente vuelta.
+When a queue requires ordering per subscriber, `SKIP LOCKED` is not enough, because it can hand
+two jobs of the same key to two workers at once. The constraint needed is global, "never more
+than one job in flight per partition key", and the right primitive for that is advisory locks.
+The claim requires `pg_try_advisory_xact_lock(hashtext(partition_key))`, and jobs whose key is
+already taken are left for the next round.
 
-Es opcional por cola. El orden cuesta paralelismo y quien no lo necesite no debería
-pagarlo.
+It is optional per queue. Ordering costs parallelism and whoever does not need it should not pay
+for it.
 
-### 5.5 API pública
+### 5.5 Public API
 
 ```ts
-const q = createQueue({ pool, schema, now }); // reloj inyectable
+const q = createQueue({ pool, schema, now }); // injectable clock
 
 await q.enqueue(queue, payload, {
   availableAt,
@@ -204,276 +220,269 @@ await q.enqueue(queue, payload, {
   partitionKey,
   maxAttempts,
 });
-await q.enqueueBatch(queue, items); // una sola sentencia
+await q.enqueueBatch(queue, items); // one statement
 
 const jobs = await q.claim(queue, { limit, leaseMs, workerId });
-await q.ack(job); // borra y archiva
-await q.nack(job, { retryAt, error }); // reprograma
-await q.fail(job, { reason }); // permanente, va al historial
-await q.extendLease(job, ms); // trabajo largo en curso
-await q.stats(queue); // profundidad, edad del más viejo
+await q.ack(job); // delete and archive
+await q.nack(job, { retryAt, error }); // reschedule
+await q.fail(job, { reason }); // permanent, goes to the history
+await q.extendLease(job, ms); // long work in progress
+await q.stats(queue); // depth, age of the oldest
 ```
 
-Recibe un `pg.Pool` inyectado. No abre conexiones por su cuenta, no impone configuración
-y no arrastra dependencias más allá del driver. `onComplete` se configura entre `delete` y
-`archive`, porque no todo el mundo quiere historial.
+It takes an injected `pg.Pool`. It opens no connections of its own, imposes no configuration and
+carries no dependency beyond the driver. `onComplete` is configurable between `delete` and
+`archive`, because not everybody wants a history.
 
-## 6. hookrelay: ingesta y entrega
+## 6. hookrelay: ingestion and delivery
 
-### 6.1 Ingesta con outbox transaccional
+### 6.1 Ingestion with a transactional outbox
 
-`POST /v1/events` recibe `type`, `data` y la cabecera `Idempotency-Key`. En una sola
-transacción inserta el evento, resuelve las suscripciones activas cuyo filtro coincide con
-el tipo e inserta un trabajo por cada una. Commit. Responde `202`.
+`POST /v1/events` takes `type`, `data` and the `Idempotency-Key` header. In a single transaction
+it inserts the event, resolves the active subscriptions whose filter matches the type, and
+inserts a job for each. Commit. Answers `202`.
 
-Ese "una sola transacción" es el patrón outbox, y elimina la ventana en la que un evento
-se acepta pero nunca llega a encolarse. La transacción es corta y no hace E/S de red, así
-que no contradice el requisito de la sección 2.
+That "single transaction" is the outbox pattern, and it removes the window in which an event is
+accepted but never gets queued. The transaction is short and does no network I/O, so it does not
+contradict the requirement in section 2.
 
-Si Postgres no está disponible, la ingesta responde `503`. Falla cerrada. Aceptar un
-evento que se va a perder es peor que rechazarlo, porque el productor se queda creyendo
-que ya está hecho.
+If Postgres is unavailable the ingest answers `503`. Fails closed. Accepting an event that is
+going to be lost is worse than rejecting it, because the producer is left believing the job is
+done.
 
-### 6.2 Idempotencia según el borrador del IETF
+### 6.2 Idempotency following the IETF draft
 
-Se sigue la semántica del draft de Standards Track del grupo HTTPAPI para
-`Idempotency-Key`:
+The semantics of the HTTPAPI working group's Standards Track draft for `Idempotency-Key` are
+followed:
 
-| Situación                                 | Respuesta                                                            |
-| ----------------------------------------- | -------------------------------------------------------------------- |
-| Clave nueva                               | Se procesa. Se guarda la clave, la huella del cuerpo y la respuesta. |
-| Clave repetida, petición ya completada    | Se devuelve la respuesta original, tal cual.                         |
-| Clave repetida, petición todavía en vuelo | `409 Conflict`.                                                      |
-| Clave repetida, cuerpo distinto           | `422 Unprocessable Content`.                                         |
+| Situation                               | Answer                                                                |
+| --------------------------------------- | --------------------------------------------------------------------- |
+| New key                                 | Processed. The key, the body fingerprint and the response are stored. |
+| Repeated key, request already completed | The original response, unchanged.                                     |
+| Repeated key, request still in flight   | `409 Conflict`.                                                       |
+| Repeated key, different body            | `422 Unprocessable Content`.                                          |
 
-La clave de búsqueda es compuesta, con el tenant incluido, nunca la clave del cliente a
-secas. La retención es de 24 horas y se documenta de forma explícita, que es lo que pide
-el borrador. Los errores se emiten en `application/problem+json` conforme a RFC 9457.
+The lookup key is composite, always including the tenant, never the client key on its own.
+Retention is 24 hours and it is documented explicitly, which is what the draft asks for. Errors
+are emitted as `application/problem+json` per RFC 9457.
 
-### 6.3 Firma según Standard Webhooks
+### 6.3 Signing per Standard Webhooks
 
-Se implementa la especificación Standard Webhooks en lugar de inventar un formato. Con eso
-las entregas se pueden verificar con las librerías de referencia oficiales, que existen
-para nueve lenguajes, y con el verificador web de la propia especificación. El proyecto
-pasa de "confía en mi HMAC" a algo que un tercero puede comprobar sin leerse el código.
+The Standard Webhooks specification is implemented rather than a format of our own. With that,
+deliveries can be verified with the official reference libraries, which exist for nine
+languages, and with the specification's own web verifier. The project moves from "trust my HMAC"
+to something a third party can check without reading the code.
 
-- Cabeceras `webhook-id`, `webhook-timestamp` y `webhook-signature`.
-- Se firma exactamente la cadena `id.timestamp.payload`, con puntos como separador.
-- Simétrico: `v1,<base64>` con HMAC-SHA256 y secreto con prefijo `whsec_`.
-- Asimétrico: `v1a,<base64>` con ed25519 y claves `whsk_` y `whpk_`.
-- Rotación de claves sin cortes mediante varias firmas separadas por espacio en la misma
-  cabecera. El receptor acepta si alguna valida.
-- Comparación en tiempo constante, obligatoria por la especificación.
-- El cuerpo lleva `type` (identificador jerárquico separado por puntos), `timestamp` en
-  ISO 8601 y `data`.
+- Headers `webhook-id`, `webhook-timestamp` and `webhook-signature`.
+- What is signed is exactly the string `id.timestamp.payload`, with full stops as separators.
+- Symmetric: `v1,<base64>` with HMAC-SHA256 and a secret prefixed `whsec_`.
+- Asymmetric: `v1a,<base64>` with ed25519 and keys prefixed `whsk_` and `whpk_`.
+- Key rotation with no gap through several space separated signatures in one header. The receiver
+  accepts if any of them validates.
+- Constant time comparison, required by the specification.
+- The body carries `type` (a hierarchical full stop separated identifier), `timestamp` in ISO
+  8601 and `data`.
 
-`webhook-id` es además la clave de idempotencia que debe usar el receptor, así que no hace
-falta ninguna cabecera propietaria.
+`webhook-id` is also the idempotency key the receiver should use, so no proprietary header is
+needed.
 
-### 6.4 Worker de entrega
+### 6.4 Delivery worker
 
-Reclama en lote, entrega con concurrencia limitada por endpoint (un destino lento no debe
-consumir todo el paralelismo del proceso) y con timeout por intento. El ciclo es siempre
-el mismo: transacción corta de reclamo, cierre, entrega HTTP, transacción corta de
-confirmación. En ningún momento hay una transacción abierta esperando a la red.
+Claims in batches, delivers with concurrency limited per endpoint (a slow destination must not
+consume all of the process's parallelism) and with a timeout per attempt. The cycle is always the
+same: short claim transaction, close, HTTP delivery, short confirmation transaction. At no point
+is a transaction left open waiting on the network.
 
-Los secretos se redactan en logs y en trazas.
+Secrets are redacted in logs and traces.
 
-## 7. Garantías de entrega
+## 7. Delivery guarantees
 
-At-least-once, con el límite enunciado. Si el worker muere entre el `POST` y el `ack`, el
-lease expira, el trabajo vuelve a estar disponible y el receptor recibe el evento dos
-veces. Eso no se disimula. El contrato publicado dice que el receptor debe deduplicar por
-`webhook-id`, que se mantiene estable entre reintentos.
+At-least-once, with the limit stated. If the worker dies between the `POST` and the `ack`, the
+lease expires, the job becomes available again and the receiver gets the event twice. That is not
+disguised. The published contract says the receiver must deduplicate on `webhook-id`, which stays
+stable across retries.
 
-Exactly-once no se ofrece, y el documento explica por qué no es alcanzable sin cooperación
-del receptor. Entre "entregado" y "registrado como entregado" hay dos sistemas y ninguna
-transacción común.
+Exactly-once is not offered, and the document explains why it is not reachable without
+cooperation from the receiver. Between "delivered" and "recorded as delivered" there are two
+systems and no shared transaction.
 
-### 7.1 Taxonomía de errores
+### 7.1 Error taxonomy
 
-| Resultado                             | Clasificación                                                                                       |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `2xx`                                 | Éxito.                                                                                              |
-| `408`, `425`, `429`, `5xx`            | Reintentable.                                                                                       |
-| Resto de `4xx`                        | Permanente, va a la DLQ sin gastar intentos. El receptor está rechazando el mensaje, no está caído. |
-| Timeout, DNS, TLS, conexión rechazada | Reintentable.                                                                                       |
-| Redirección                           | Permanente. No se siguen redirecciones, ver sección 8.                                              |
+| Result                                | Classification                                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `2xx`                                 | Success.                                                                                                     |
+| `408`, `425`, `429`, `5xx`            | Retryable.                                                                                                   |
+| Rest of `4xx`                         | Permanent, goes to the DLQ without spending attempts. The receiver is rejecting the message, it is not down. |
+| Timeout, DNS, TLS, connection refused | Retryable.                                                                                                   |
+| Redirect                              | Permanent. Redirects are not followed, see section 8.                                                        |
 
-`Retry-After`, en segundos o como fecha HTTP, se respeta cuando excede el backoff
-calculado, con un tope máximo.
+`Retry-After`, in seconds or as an HTTP date, is honoured when it exceeds the calculated backoff,
+up to a cap.
 
 ### 7.2 Backoff
 
 ```
-espera = aleatorio(0, min(tope, base * 2^intento))
+wait = random(0, min(cap, base * 2^attempt))
 ```
 
-Jitter completo. No es un adorno. Sin él, todas las suscripciones que fallaron durante la
-misma caída reintentan en el mismo instante y el servicio se convierte en un ataque
-coordinado contra el destino, justo cuando este vuelve a levantarse. La propia
-especificación de Standard Webhooks recomienda backoff exponencial con jitter repartido a
-lo largo de varios días.
+Full jitter. Not decoration. Without it, every subscription that failed during the same outage
+retries in the same instant and the service becomes a coordinated attack on the destination just
+as it comes back up. The Standard Webhooks specification itself recommends exponential backoff
+with jitter spread over several days.
 
-### 7.3 Cortacircuitos
+### 7.3 Circuit breaking
 
-El estado por suscripción se persiste en Postgres. Tras N fallos consecutivos la
-suscripción pasa a cuarentena y sus trabajos se aplazan en bloque con una sola sentencia,
-en vez de martillar un servidor caído durante horas. Una sonda periódica envía un único
-trabajo de prueba, que es el estado semiabierto, y decide si reabrir. Si la cuarentena se
-prolonga más allá de un umbral, la suscripción se marca como rota y se notifica.
+State per subscription is persisted in Postgres. After N consecutive failures the subscription
+goes into quarantine and its jobs are deferred in bulk with a single statement, rather than
+hammering a downed server for hours. A periodic probe sends a single test job, which is the half
+open state, and decides whether to reopen. If the quarantine lasts beyond a threshold the
+subscription is marked broken and a notification is sent.
 
-### 7.4 Valores por defecto
+### 7.4 Defaults
 
-Fijados aquí para no discutirlos durante la implementación. Todos configurables por cola o
-por suscripción. Estos son los valores con los que arranca el sistema.
+Fixed here so they are not argued about during implementation. All configurable per queue or per
+subscription. These are the values the system starts with.
 
-| Parámetro                                | Valor                        | Motivo                                                                                                              |
-| ---------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Intentos máximos                         | 14                           | Con el backoff de abajo, la ventana total pasa de 24 horas, así que cubre una caída nocturna completa del receptor. |
-| Backoff base y tope                      | 10 s y 12 h                  | Reacciona rápido a fallos transitorios sin castigar a un destino que lleva mucho tiempo caído.                      |
-| Timeout por intento                      | 10 s, 3 s para conectar      | Un receptor que tarda más de 10 s está roto, no lento.                                                              |
-| Duración del lease                       | 30 s                         | Holgado frente al timeout, para que un lease no expire con la entrega todavía en vuelo.                             |
-| Lote de reclamo                          | 20 trabajos                  | Amortiza el escaneo del índice sin alargar la transacción de reclamo.                                               |
-| Concurrencia por endpoint                | 4                            | Un destino lento no puede quedarse con todo el paralelismo del worker.                                              |
-| Umbral de cuarentena                     | 10 fallos consecutivos       | Alto a propósito. Un `500` aislado no debe cortar el circuito.                                                      |
-| Espera de cuarentena                     | 5 min, duplicando hasta 1 h  | Sondas cada vez más espaciadas mientras el destino sigue caído.                                                     |
-| Suscripción marcada como rota            | 24 h en cuarentena           | A partir de ahí el problema no es transitorio y hace falta intervenir.                                              |
-| Retención de claves de idempotencia      | 24 h                         | Publicada en la documentación, como exige el borrador del IETF.                                                     |
-| Retención del historial                  | 30 días, particiones diarias | Suficiente para investigar incidentes, con un `DROP PARTITION` al día.                                              |
-| Tamaño máximo del evento                 | 256 KiB                      | Un webhook es una notificación, no un transporte de ficheros.                                                       |
-| Cuerpo de respuesta leído                | 8 KiB                        | No se leen cuerpos ilimitados de destinos ajenos.                                                                   |
-| Tolerancia de reloj sugerida al receptor | 5 min                        | Valor documentado para validar `webhook-timestamp`.                                                                 |
+| Parameter                              | Value                     | Reason                                                                                                   |
+| -------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Maximum attempts                       | 14                        | With the backoff below the total window passes 24 hours, so it covers a full night of receiver downtime. |
+| Backoff base and cap                   | 10 s and 12 h             | Reacts fast to transient failures without punishing a destination that has been down a long time.        |
+| Timeout per attempt                    | 10 s, 3 s to connect      | A receiver taking more than 10 s is broken, not slow.                                                    |
+| Lease duration                         | 30 s                      | Generous against the timeout, so a lease does not expire with the delivery still in flight.              |
+| Claim batch                            | 20 jobs                   | Amortises the index scan without lengthening the claim transaction.                                      |
+| Concurrency per endpoint               | 4                         | A slow destination cannot take all of a worker's parallelism.                                            |
+| Quarantine threshold                   | 10 consecutive failures   | High on purpose. One isolated `500` must not cut the circuit.                                            |
+| Quarantine wait                        | 5 min, doubling to 1 h    | Probes spaced further apart while the destination stays down.                                            |
+| Subscription marked broken             | 24 h in quarantine        | Past that the problem is not transient and needs intervention.                                           |
+| Idempotency key retention              | 24 h                      | Published in the documentation, as the IETF draft requires.                                              |
+| History retention                      | 30 days, daily partitions | Enough to investigate an incident, with one `DROP PARTITION` a day.                                      |
+| Maximum event size                     | 256 KiB                   | A webhook is a notification, not a file transport.                                                       |
+| Response body read                     | 8 KiB                     | Unbounded bodies from other people's destinations are not read.                                          |
+| Clock tolerance suggested to receivers | 5 min                     | A documented value for validating `webhook-timestamp`.                                                   |
 
-## 8. Seguridad: SSRF
+## 8. Security: SSRF
 
-La URL de destino la elige un tercero, así que este es el agujero clásico de cualquier
-servicio de webhooks. Las defensas siguen la guía de OWASP:
+The destination URL is chosen by a third party, so this is the classic hole in any webhook
+service. The defences follow the OWASP guidance:
 
-- Solo `https` en producción. `http` únicamente si se habilita de forma explícita para
-  desarrollo.
-- Resolución de DNS explícita antes de conectar, y validación de las direcciones obtenidas
-  (registros A y AAAA) contra la lista de bloqueo: `127.0.0.0/8`, `0.0.0.0/8`, `::1/128`,
-  los rangos RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), link-local, multicast y los
-  endpoints de metadatos de nube (`169.254.169.254`, `metadata.google.internal`).
-- Se conecta a la IP ya validada, no al nombre. Resolver y después dejar que el cliente
-  HTTP resuelva otra vez abre una ventana de DNS rebinding entre la comprobación y el uso.
-  Cerrarla es justo el punto que se salta casi todo el mundo.
-- No se siguen redirecciones. Una redirección es la forma más sencilla de sortear
-  cualquier validación de entrada.
-- Aislamiento de red como defensa en profundidad. El `docker compose` coloca el worker en
-  una red separada, y se documenta que en producción iría en subred privada con egreso
-  filtrado.
-- Tope de tamaño de respuesta, para no leer cuerpos ilimitados de destinos ajenos.
+- `https` only in production. `http` only if explicitly enabled for development.
+- Explicit DNS resolution before connecting, and validation of the addresses obtained (A and AAAA
+  records) against the block list: `127.0.0.0/8`, `0.0.0.0/8`, `::1/128`, the RFC 1918 ranges
+  (`10/8`, `172.16/12`, `192.168/16`), link local, multicast and the cloud metadata endpoints
+  (`169.254.169.254`, `metadata.google.internal`).
+- Connect to the validated IP, not to the name. Resolving and then letting the HTTP client
+  resolve again opens a DNS rebinding window between the check and the use. Closing it is exactly
+  the point almost everybody skips.
+- Redirects are not followed. A redirect is the simplest way around any input validation.
+- Network isolation as defence in depth. The `docker compose` puts the worker on a separate
+  network, and it is documented that in production it would sit in a private subnet with filtered
+  egress.
+- A response size cap, so unbounded bodies from other people's destinations are not read.
 
-## 9. Observabilidad
+## 9. Observability
 
-Trazas OpenTelemetry que cubren el ciclo completo, desde el evento hasta el resultado,
-con el contexto propagado desde la ingesta. Métricas Prometheus, priorizando las que de
-verdad se miran durante un incidente:
+OpenTelemetry traces covering the full cycle, from the event to the outcome, with context
+propagated from the ingest. Prometheus metrics, prioritising the ones that actually get looked at
+during an incident:
 
-- profundidad de cola por cola,
-- edad del trabajo más antiguo pendiente, que detecta atascos mucho antes que la
-  profundidad,
-- tasa de éxito por suscripción,
-- latencia de entrega p99,
-- tuplas muertas y tamaño de la tabla caliente, porque son la hipótesis del proyecto y
-  tienen que ser observables en producción, no solo medibles en el benchmark.
+- queue depth per queue,
+- age of the oldest pending job, which catches a stall long before depth does,
+- success rate per subscription,
+- delivery latency p99,
+- dead tuples and hot table size, because they are the hypothesis of the project and have to be
+  observable in production, not merely measurable in a benchmark.
 
-Logs estructurados con identificador de correlación y secretos redactados.
+Structured logs with a correlation identifier and secrets redacted.
 
-## 10. Estrategia de pruebas
+## 10. Testing strategy
 
-Todo lo que dependa del tiempo usa el reloj inyectado, en JavaScript y en SQL. Ningún test
-espera.
+Everything time dependent uses the injected clock, in JavaScript and in SQL. No test waits.
 
-1. Unitarios de clasificación de errores y de cálculo de backoff, incluidos tests de
-   propiedades: monotonía, respeto del tope y jitter dentro de rango.
-2. Integración de `steadyq` contra Postgres real con Testcontainers. El test que sostiene
-   el valor del repositorio entero es este: N workers concurrentes, M trabajos, ninguno
-   procesado dos veces. Se afirma sobre exclusividad, no sobre que parezca funcionar.
-3. Conformidad con Standard Webhooks. Los vectores de la especificación se ejecutan como
-   tests y las firmas generadas se validan con la librería oficial de referencia, así que
-   la conformidad la comprueba una implementación ajena y no nosotros mismos.
-4. Receptor hostil: `500`, timeout, `429` con `Retry-After`, cuerpo enviado lentísimo,
-   conexión cerrada a mitad, redirección a IP privada, certificado inválido y respuesta
-   gigantesca.
-5. Caos: `SIGKILL` al worker en pleno vuelo, y se verifica que el trabajo se reintenta al
-   expirar el lease y que el duplicado documentado es el único efecto observable.
-6. Antibloat: test de larga duración que ejercita la cola y comprueba que el tamaño de la
-   tabla caliente y el recuento de tuplas muertas se mantienen acotados. Es la apuesta del
-   proyecto convertida en aserción.
-7. CI con matriz de Node 22 y 24 por Postgres 15, 16 y 17, con lint, typecheck y lockfile
-   congelado.
+1. Unit tests of error classification and backoff calculation, including property tests:
+   monotonicity, respect for the cap, and jitter within range.
+2. Integration of `steadyq` against real Postgres with Testcontainers. The test that carries the
+   value of the whole repository is this one: N concurrent workers, M jobs, none processed twice.
+   It asserts exclusivity, not that things appear to work.
+3. Standard Webhooks conformance. The specification's vectors run as tests and the signatures
+   produced are validated with the official reference library, so conformance is checked by
+   somebody else's implementation and not by ourselves.
+4. Hostile receiver: `500`, timeout, `429` with `Retry-After`, a body sent extremely slowly, a
+   connection closed midway, a redirect to a private IP, an invalid certificate and a gigantic
+   response.
+5. Chaos: `SIGKILL` to the worker in flight, verifying that the job is retried when the lease
+   expires and that the documented duplicate is the only observable effect.
+6. Antibloat: a long running test that exercises the queue and checks that the hot table size and
+   the dead tuple count stay bounded. The bet of the project turned into an assertion.
+7. CI with a matrix of Node 22 and 24 by Postgres 15, 16 and 17, with lint, typecheck and a
+   frozen lockfile.
 
 ## 11. Benchmarking
 
-No se escribe un benchmark propio. Existe un arnés público de benchmarking de colas sobre
-Postgres, con contrato de adaptador por subproceso, escenarios de presión sostenida de
-horas e inyección de caos (consumidores muertos, caídas del sumidero, conexiones
-cortadas), que mide tuplas muertas y bloat además de throughput y latencia de cola. Ya
-tiene adaptadores para pg-boss, river, pgmq, oban y otros, con resultados publicados.
+No benchmark of our own is written. There is a public benchmarking harness for Postgres queues,
+with a subprocess adapter contract, scenarios of sustained pressure over hours and chaos
+injection (dead consumers, sink outages, killed connections), which measures dead tuples and
+bloat as well as throughput and queue latency. It already has adapters for pg-boss, river, pgmq,
+oban and others, with published results.
 
-Se escribe un adaptador para `steadyq` y se publica la comparativa. Con eso la apuesta
-pasa a ser algo que un tercero puede reproducir, y además es honesto sobre un espacio que
-ya está poblado, porque cualquiera que conozca el dominio va a preguntar exactamente esto.
+An adapter is written for `steadyq` and the comparison is published. With that, the bet becomes
+something a third party can reproduce, and it is honest about a space that is already crowded,
+because anybody who knows the domain is going to ask exactly this.
 
-El criterio de éxito se declara de antemano: completar los cuatro escenarios de presión
-sostenida y todos los de caos, franja que en los resultados publicados solo superan tres
-de los ocho sistemas evaluados. El throughput bruto es secundario y se reporta como dato,
-no como objetivo. Si `steadyq` queda por debajo de pgmq en picos, se dice y se explica.
+The success criterion is declared in advance: complete the four sustained pressure scenarios and
+all of the chaos ones, a band that only three of the eight systems evaluated manage in the
+published results. Raw throughput is secondary and is reported as data, not as a target. If
+`steadyq` comes out below pgmq on peaks, that gets said and explained.
 
-## 12. Decisiones de arquitectura previstas
+## 12. Expected architecture decisions
 
-1. Postgres como única infraestructura, y qué lo hace viable: la tabla caliente acotada.
-2. Visibility timeout frente a máquina de estados explícita.
-3. Adoptar Standard Webhooks en lugar de un formato propio.
-4. At-least-once: el límite y el contrato con el receptor.
-5. Defensa SSRF, con la ventana de DNS rebinding como punto central.
-6. Orden por clave de partición mediante locks de aviso.
-7. Idempotencia de la ingesta según el borrador del IETF.
-8. Metodología de benchmark con arnés de terceros y criterio de éxito declarado antes de
-   medir.
-9. pnpm exclusivo y postura frente a la cadena de suministro.
+1. Postgres as the only infrastructure, and what makes it viable: the bounded hot table.
+2. Visibility timeout versus an explicit state machine.
+3. Adopting Standard Webhooks instead of a format of our own.
+4. At-least-once: the limit and the contract with the receiver.
+5. SSRF defence, with the DNS rebinding window as the central point.
+6. Ordering by partition key through advisory locks.
+7. Ingestion idempotency following the IETF draft.
+8. Benchmark methodology with a third party harness and a success criterion declared before
+   measuring.
+9. pnpm only, and the posture towards the supply chain.
 
-## 13. Fases
+## 13. Phases
 
-| Fase | Semanas | Contenido                                                                                                                                                 | Hito verificable                                           |
-| ---- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| 1    | 1 a 3   | `steadyq`: esquema, reclamo en lote, ack y nack, historial particionado. Ingesta con outbox y worker que firma según Standard Webhooks. `docker compose`. | Test de N workers sin doble procesamiento, en verde en CI. |
-| 2    | 4 a 6   | Taxonomía de errores, backoff con jitter, `Retry-After`, DLQ, API de administración con reintento manual, idempotencia completa y defensa SSRF.           | Receptor hostil superado al completo.                      |
-| 3    | 7 a 9   | Cortacircuitos, orden por partición con locks de aviso, OpenTelemetry y métricas, adaptador del arnés y primera tanda de resultados.                      | Escenarios de caos del arnés superados.                    |
-| 4    | 10 a 12 | Publicación de `steadyq` en npm con documentación propia, ADRs redactados, README con diagramas y tabla de resultados, repositorio a público.             | Paquete instalable y comparativa publicada.                |
+| Phase | Weeks    | Content                                                                                                                                                   | Verifiable milestone                                       |
+| ----- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| 1     | 1 to 3   | `steadyq`: schema, batch claim, ack and nack, partitioned history. Ingestion with an outbox and a worker signing per Standard Webhooks. `docker compose`. | The N workers without double processing test, green in CI. |
+| 2     | 4 to 6   | Error taxonomy, backoff with jitter, `Retry-After`, DLQ, admin API with manual retry, full idempotency and SSRF defence.                                  | The hostile receiver passed in full.                       |
+| 3     | 7 to 9   | Circuit breaking, partition ordering with advisory locks, OpenTelemetry and metrics, the harness adapter and a first round of results.                    | The harness chaos scenarios passed.                        |
+| 4     | 10 to 12 | Publishing `steadyq` to npm with its own documentation, the ADRs written, a README with diagrams and a results table, the repository made public.         | An installable package and a published comparison.         |
 
-## 14. Riesgos y límites conocidos
+## 14. Known risks and limits
 
-El espacio está poblado. pg-boss, graphile-worker, river, pgmq, oban, pgque y awa ya
-existen. `steadyq` no compite en funcionalidad. Lo que aporta es un criterio de diseño
-distinto, la tabla caliente acotada y la ausencia de transacciones largas, más la medición
-que lo respalde. Si el benchmark no respalda la apuesta, se publica igualmente el
-resultado negativo. Un proyecto que mide y acepta lo que sale dice más de su autor que uno
-que solo enseña victorias.
+The space is crowded. pg-boss, graphile-worker, river, pgmq, oban, pgque and awa already exist.
+`steadyq` does not compete on features. What it brings is a different design criterion, the
+bounded hot table and the absence of long transactions, plus the measurement to back it. If the
+benchmark does not back the bet, the negative result gets published anyway. A project that
+measures and accepts what comes out says more about its author than one that only shows wins.
 
-El adaptador del arnés puede requerir trabajo de integración no previsto, por el contrato
-de subproceso y el formato de las muestras. Está en la fase 3, con margen por delante.
+The harness adapter may need integration work that has not been anticipated, because of the
+subprocess contract and the sample format. It sits in phase 3, with room ahead of it.
 
-El `fillfactor` y las actualizaciones HOT quedan como pregunta abierta. La columna
-`available_at` está indexada, así que el reclamo no puede ser HOT y bajar el `fillfactor`
-puede no servir de nada. Lo responde el benchmark, no una decisión tomada a ciegas.
+`fillfactor` and HOT updates stay an open question. The `available_at` column is indexed, so the
+claim cannot be HOT and lowering `fillfactor` may achieve nothing. The benchmark answers that,
+not a decision taken blind.
 
-Las firmas asimétricas ed25519 son parte de la especificación pero no del camino crítico.
-Si el calendario aprieta se recortan y se documenta la omisión.
+The asymmetric ed25519 signatures are part of the specification but not of the critical path. If
+the schedule tightens they get cut and the omission is documented.
 
-El presupuesto son doce semanas. Si algo se sale de plazo, se recorta alcance de la fase 4
-antes de dejar a medias cualquier fase anterior. Un repositorio con tres fases sólidas
-vale más que cuatro fases incompletas.
+The budget is twelve weeks. If something runs over, scope comes out of phase 4 before any earlier
+phase is left half done. A repository with three solid phases is worth more than four incomplete
+ones.
 
-## 15. Referencias
+## 15. References
 
-- [Standard Webhooks, especificación](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+- [Standard Webhooks specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
 - [draft-ietf-httpapi-idempotency-key-header-07](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header-07)
 - [RFC 9457, Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457.html)
 - [Keeping a Postgres queue healthy, PlanetScale](https://planetscale.com/blog/keeping-a-postgres-queue-healthy)
 - [Potential Consequences of Using Postgres as a Job Queue](https://richyen.com/postgres/2026/05/04/postgres_job_queue.html)
-- [postgresql-job-queue-benchmarking, arnés de benchmarking](https://github.com/hardbyte/postgresql-job-queue-benchmarking)
+- [postgresql-job-queue-benchmarking, the benchmarking harness](https://github.com/hardbyte/postgresql-job-queue-benchmarking)
 - [OWASP, SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)

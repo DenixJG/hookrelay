@@ -1,0 +1,255 @@
+diff --git a/README.md b/README.md
+index d487605..336bc0d 100644
+--- a/README.md
++++ b/README.md
+@@ -33,6 +33,7 @@ Eight Postgres-backed queues, same hardware, same harness. Three contracts in th
+ | absurd | job queue | 410 | 3/5 | 2/4 | Shutdown timeout under pressure. |
+ | oban | job queue | 284 | 4/5 | 4/4 | Handles pressure cells; lower throughput in this run. |
+ | procrastinate | job queue | 269 | 3/5 | 2/4 | Weak repeated-kill recovery; times out in two pressure cells. |
++| steadyq | visibility-timeout | — | — | — | Not in this sweep. Adapter added later; see the adapter README for the run it has been through. |
+ 
+ Three systems (awa, pgque, river) recover from every chaos scenario; the other five hit zero or produce no recovery samples in at least one cell. Only awa, oban, and pgque complete all four sustained-pressure scenarios.
+ 
+@@ -48,20 +49,20 @@ Three systems (awa, pgque, river) recover from every chaos scenario; the other f
+ 
+ Throughput is one shape of the question; the other is what each system actually gives you out of the box. Cells reflect the documented feature surface of the default open-source distribution.
+ 
+-| | awa | Absurd | pg-boss | pgmq | pgque | Oban | Procrastinate | River |
+-|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+-| **Language / runtime** | Rust + Python | Python | Node.js | Postgres extension (Rust core) | Postgres extension (PL/pgSQL) | Elixir | Python | Go |
+-| **Postgres extension required** | no | no | no | yes[^pgmq-extension] | optional[^pgque-cron] | no | no | no |
+-| **Producer surface — bulk insert** | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓[^river-copy] |
+-| **Storage shape on hot path** | append-only + receipt ring | row-mutating | row-mutating | partitioned archive | append-only + ticker | row-mutating | row-mutating | row-mutating |
+-| **Priorities** | ✓[^awa-priority-aging] | — | ✓ | — | — | ✓ | ✓ | ✓ |
+-| **Retries with backoff** | ✓ | ✓ | ✓ | ✓[^pgmq-vt] | ✓ | ✓ | ✓ | ✓ |
+-| **Cron / scheduled jobs** | ✓ | — | ✓ | — | ✓[^pgque-delayed] | ✓ | ✓ | ✓ |
+-| **Dead-letter queue** | ✓[^awa-dlq] | — | ✓[^pgboss-failed-archive] | ✓[^pgmq-archive] | ✓ | ✓[^discarded-state] | ✓[^discarded-state] | ✓ |
+-| **Unique jobs / dedup** | ✓ | — | ✓[^pgboss-singleton] | — | — | ✓ | ✓ | ✓ |
+-| **Rate limiting per queue** | ✓ | — | ✓[^pgboss-throttling] | — | — | ✓[^oban-pro-rate-limit] | ✓[^procrastinate-concurrency] | ✓ |
+-| **Callbacks / external waits** | ✓ | ✓[^absurd-workflow-steps] | ✓[^pgboss-events] | — | — | — | — | — |
+-| **Web UI for ops** | ✓[^awa-serve] | — | —[^pgboss-dashboard] | — | — | —[^oban-web] | —[^procrastinate-third-party-ui] | ✓ |
++| | awa | Absurd | pg-boss | pgmq | pgque | Oban | Procrastinate | River | steadyq |
++|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
++| **Language / runtime** | Rust + Python | Python | Node.js | Postgres extension (Rust core) | Postgres extension (PL/pgSQL) | Elixir | Python | Go | Node.js |
++| **Postgres extension required** | no | no | no | yes[^pgmq-extension] | optional[^pgque-cron] | no | no | no | no |
++| **Producer surface — bulk insert** | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓[^river-copy] | ✓ |
++| **Storage shape on hot path** | append-only + receipt ring | row-mutating | row-mutating | partitioned archive | append-only + ticker | row-mutating | row-mutating | row-mutating | row-mutating + partitioned history |
++| **Priorities** | ✓[^awa-priority-aging] | — | ✓ | — | — | ✓ | ✓ | ✓ | — |
++| **Retries with backoff** | ✓ | ✓ | ✓ | ✓[^pgmq-vt] | ✓ | ✓ | ✓ | ✓ | ✓[^steadyq-backoff] |
++| **Cron / scheduled jobs** | ✓ | — | ✓ | — | ✓[^pgque-delayed] | ✓ | ✓ | ✓ | —[^steadyq-delayed] |
++| **Dead-letter queue** | ✓[^awa-dlq] | — | ✓[^pgboss-failed-archive] | ✓[^pgmq-archive] | ✓ | ✓[^discarded-state] | ✓[^discarded-state] | ✓ | ✓[^steadyq-history] |
++| **Unique jobs / dedup** | ✓ | — | ✓[^pgboss-singleton] | — | — | ✓ | ✓ | ✓ | ✓[^steadyq-dedup] |
++| **Rate limiting per queue** | ✓ | — | ✓[^pgboss-throttling] | — | — | ✓[^oban-pro-rate-limit] | ✓[^procrastinate-concurrency] | ✓ | — |
++| **Callbacks / external waits** | ✓ | ✓[^absurd-workflow-steps] | ✓[^pgboss-events] | — | — | — | — | — | — |
++| **Web UI for ops** | ✓[^awa-serve] | — | —[^pgboss-dashboard] | — | — | —[^oban-web] | —[^procrastinate-third-party-ui] | ✓ | — |
+ 
+ [^pgmq-extension]: pgmq can also be installed as SQL, but the benchmark and the common packaged distribution use the `pgmq` Postgres extension.
+ [^pgque-cron]: pgque itself is PL/pgSQL. `pg_cron` is needed for the convenience `pgque.start()` ticker; callers may drive the ticker themselves instead.
+@@ -78,6 +79,10 @@ Throughput is one shape of the question; the other is what each system actually
+ [^oban-pro-rate-limit]: Oban OSS supports local queue limits; global rate limiting is an Oban Pro feature.
+ [^procrastinate-concurrency]: Procrastinate can limit concurrency with locks/queueing policy, but does not expose a named per-queue rate-limit primitive.
+ [^absurd-workflow-steps]: Absurd models external waits as durable workflow steps rather than queue-level callbacks.
++[^steadyq-backoff]: steadyq counts attempts against a per-job `max_attempts` and takes the next visible time from the caller's `nack`. The backoff curve is the consumer's policy, not the queue's.
++[^steadyq-delayed]: Delayed visibility is native (`availableAt` on enqueue). There is no cron-style periodic scheduling.
++[^steadyq-history]: Exhausted and failed jobs leave the hot table and are appended to a day-partitioned history with an outcome, in the same spirit as the discarded states above rather than a separate DLQ queue table.
++[^steadyq-dedup]: A partial unique index on `(queue, dedupe_key)` deduplicates while a job is still live; it stops constraining once the job finishes and leaves the table.
+ [^pgboss-events]: pg-boss exposes job lifecycle events/subscriptions rather than durable external-wait callbacks.
+ [^awa-serve]: awa includes the `awa serve` ops UI.
+ [^pgboss-dashboard]: pg-boss has third-party dashboards such as `pgboss-dashboard`, not an official bundled UI.
+diff --git a/bench_harness/adapters.py b/bench_harness/adapters.py
+index b807738..b4444a8 100644
+--- a/bench_harness/adapters.py
++++ b/bench_harness/adapters.py
+@@ -240,6 +240,15 @@ def build_pgmq(skip: bool) -> None:
+     )
+ 
+ 
++def build_steadyq(skip: bool) -> None:
++    _docker_build(
++        "steadyq-bench",
++        SCRIPT_DIR / "steadyq-bench" / "Dockerfile",
++        REPO_ROOT,
++        skip,
++    )
++
++
+ def build_absurd(skip: bool) -> None:
+     _docker_build(
+         "absurd-bench",
+@@ -365,7 +374,16 @@ def _docker_launch(
+     # to the container's stdin (without it, `docker run` closes stdin
+     # immediately and the in-container adapter sees EOF on its first
+     # readline()).
+-    argv = ["docker", "run", "--rm", "-i", "--network", "host"]
++    # A deterministic name so a hard kill can reach the container.
++    #
++    # `docker run` proxies SIGTERM to the container, which is why graceful stop works,
++    # but SIGKILL kills the client outright and there is nothing left to forward it. A
++    # kill-worker phase against a docker-launched adapter therefore removed the client
++    # and left the adapter running: it kept claiming, kept completing, and kept its
++    # connection pool open. Naming the container gives _terminate_slot something to
++    # send the hard kill to.
++    container = f"bench-{image}-{env.get('BENCH_INSTANCE_ID', '0')}"
++    argv = ["docker", "run", "--rm", "-i", "--name", container, "--network", "host"]
+     for host_path, container_path in mounts:
+         argv.extend(["-v", f"{host_path}:{container_path}"])
+     for k, v in env.items():
+@@ -406,6 +424,10 @@ def launch_pgmq(manifest, overrides):
+     return _docker_launch("pgmq-bench", manifest, overrides)
+ 
+ 
++def launch_steadyq(manifest, overrides):
++    return _docker_launch("steadyq-bench", manifest, overrides)
++
++
+ def launch_absurd(manifest, overrides):
+     return _docker_launch("absurd-bench", manifest, overrides)
+ 
+@@ -471,6 +493,11 @@ ADAPTERS: dict[str, AdapterEntry] = {
+         builder=build_pgboss,
+         launcher=launch_pgboss,
+     ),
++    "steadyq": AdapterEntry(
++        bench_dir=SCRIPT_DIR / "steadyq-bench",
++        builder=build_steadyq,
++        launcher=launch_steadyq,
++    ),
+     "absurd": AdapterEntry(
+         bench_dir=SCRIPT_DIR / "absurd-bench",
+         builder=build_absurd,
+@@ -481,4 +508,13 @@ ADAPTERS: dict[str, AdapterEntry] = {
+ # Default --systems list for long-horizon. awa adapters require the
+ # awa-bench / awa-python-bench source trees to be present; they're added
+ # back in a follow-up after the public-API refactor.
+-DEFAULT_SYSTEMS = ["procrastinate", "river", "oban", "pgque", "pgboss", "pgmq", "absurd"]
++DEFAULT_SYSTEMS = [
++    "procrastinate",
++    "river",
++    "oban",
++    "pgque",
++    "pgboss",
++    "pgmq",
++    "absurd",
++    "steadyq",
++]
+diff --git a/bench_harness/replica_pool.py b/bench_harness/replica_pool.py
+index 6d59acc..bb6aa19 100644
+--- a/bench_harness/replica_pool.py
++++ b/bench_harness/replica_pool.py
+@@ -89,6 +89,19 @@ LaunchFn = Callable[
+ ]
+ 
+ 
++
++def _docker_container_name(proc: subprocess.Popen | None) -> str | None:
++    """The --name of a docker-launched replica, or None if it is native."""
++    args = getattr(proc, "args", None)
++    if not isinstance(args, (list, tuple)) or "docker" not in str(args[0]):
++        return None
++    args = list(args)
++    try:
++        return args[args.index("--name") + 1]
++    except (ValueError, IndexError):
++        return None
++
++
+ class ReplicaPool:
+     """Lifecycle for N replicas of a single system.
+ 
+@@ -209,6 +222,22 @@ class ReplicaPool:
+         if slot.state is not ReplicaState.RUNNING:
+             return
+         slot.state = ReplicaState.KILLED
++        # The container first, then the client. SIGKILL cannot be proxied through
++        # `docker run`, so killing only the client leaves the adapter alive.
++        name = _docker_container_name(slot.process)
++        if name is not None:
++            subprocess.run(
++                ["docker", "kill", "--signal", "KILL", name],
++                stdout=subprocess.DEVNULL,
++                stderr=subprocess.DEVNULL,
++                check=False,
++            )
++            subprocess.run(
++                ["docker", "rm", "-f", name],
++                stdout=subprocess.DEVNULL,
++                stderr=subprocess.DEVNULL,
++                check=False,
++            )
+         self._terminate_slot(slot, signal_type=_signal.SIGKILL, timeout_s=timeout_s)
+ 
+     def restart_worker(
+diff --git a/bench_harness/versions.py b/bench_harness/versions.py
+index 652b79e..c40850b 100644
+--- a/bench_harness/versions.py
++++ b/bench_harness/versions.py
+@@ -188,6 +188,19 @@ def _absurd_revision() -> dict[str, Any]:
+     }
+ 
+ 
++def _steadyq_revision() -> dict[str, Any]:
++    path = SCRIPT_DIR / "steadyq-bench" / "package.json"
++    try:
++        data = json.loads(path.read_text())
++    except Exception:
++        data = {}
++    return {
++        "source": "steadyq-bench/package.json",
++        "library": "steadyq",
++        "pinned_version": ((data.get("dependencies") or {}).get("steadyq")),
++    }
++
++
+ _CAPTURE: dict[str, Any] = {
+     "awa": _awa_repo_revision,
+     "awa-canonical": _awa_repo_revision,
+@@ -200,6 +213,7 @@ _CAPTURE: dict[str, Any] = {
+     "procrastinate": _procrastinate_revision,
+     "river": _river_revision,
+     "oban": _oban_revision,
++    "steadyq": _steadyq_revision,
+ }
+ 
+ 
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 898ebb1..c705cfe 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -23,7 +23,16 @@ services:
+           cpus: "${POSTGRES_CPUS:-4}"
+           memory: 8G
+     healthcheck:
+-      test: ["CMD-SHELL", "pg_isready -U bench"]
++      # -h forces TCP. Without it pg_isready uses the unix socket, which the
++      # entrypoint's temporary init server accepts (it runs with listen_addresses=''),
++      # so the healthcheck passes while TCP is still refused and `up --wait` returns
++      # before adapters can connect.
++      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U bench"]
+       interval: 2s
+       timeout: 5s
+-      retries: 10
++      # Raised from 10 locally. First start runs init-databases.sql, which creates a dozen
++      # databases and installs pgstattuple in each, and 20s of budget is not enough for that
++      # on a copy-on-write filesystem with the box already busy. Setup only: it changes
++      # nothing that gets measured.
++      retries: 45
++      start_period: 10s
+diff --git a/init-databases.sql b/init-databases.sql
+index 2da4a68..c6068a2 100644
+--- a/init-databases.sql
++++ b/init-databases.sql
+@@ -15,6 +15,7 @@ CREATE DATABASE pgque_bench;
+ CREATE DATABASE pgmq_bench;
+ CREATE DATABASE pgboss_bench;
+ CREATE DATABASE absurd_bench;
++CREATE DATABASE steadyq_bench;
+ 
+ \connect awa_bench
+ CREATE EXTENSION IF NOT EXISTS pgstattuple;
+@@ -45,3 +46,6 @@ CREATE EXTENSION IF NOT EXISTS pgstattuple;
+ 
+ \connect absurd_bench
+ CREATE EXTENSION IF NOT EXISTS pgstattuple;
++
++\connect steadyq_bench
++CREATE EXTENSION IF NOT EXISTS pgstattuple;
