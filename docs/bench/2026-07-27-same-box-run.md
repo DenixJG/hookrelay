@@ -19,9 +19,12 @@ measured on the maintainer's hardware. Putting a number from this machine next t
 that one would be the single most misleading thing this document could do, so the
 comparison is not drawn anywhere in it.
 
-**It cannot** say anything about sustained pressure or about drift over hours, because the
-four pressure scenarios were not run at all. Upstream runs them for 130 to 370 minutes per
-system, which is fourteen hours for one system. Everything here is minutes.
+**It can** say what a held transaction does to each of them, at a quarter of the duration
+upstream uses. That cell is the one this project exists for and it gets its own section.
+
+**It cannot** say anything about drift over hours. Upstream's pressure scenarios run 130 to 370
+minutes per system, which is fourteen hours for one system, and the cell here is fifteen minutes
+of held transaction. Three of the four pressure scenarios were not run at all.
 
 **It does not include pgmq**, which is the system closest to steadyq in contract. pgmq needs
 its own Postgres image for the extension, so it cannot share a run with the others, and a
@@ -139,7 +142,13 @@ Two of those cells were run more than once. `chaos_pg_backend_kill` and
 `chaos_pool_exhaustion` were discarded on their first attempt and re-run, for reasons set out
 below in full, because the first attempt measured the machine rather than the queue.
 
-The sustained-pressure scenarios were **not** run. See what is missing, at the end.
+Then one pressure cell, shortened, with all three systems:
+
+| Cell             | Phases                                            |
+| ---------------- | ------------------------------------------------- |
+| held transaction | warmup 2m, clean 8m, idle-in-tx 15m, recovery 10m |
+
+Upstream's equivalent is 10/60/60/30. The other three pressure scenarios were not run.
 
 ## Chaos results
 
@@ -248,7 +257,24 @@ nothing newer than that snapshot. It is the failure mode named in the first para
 README, and here it is arriving from outside the queue rather than from the queue's own doing.
 
 Phases are 2 minutes of warmup, 8 clean, 15 with the transaction held, 10 of recovery. Upstream
-runs 10/60/60/30, so this is roughly a quarter of it and says nothing about hours.
+runs 10/60/60/30, so this is roughly a quarter of it and says nothing about hours. The holder was
+confirmed present for the full 898 seconds in every system's run, from the harness's own
+`oldest_idle_in_tx_age_s`, so no phase measured a horizon that was quietly free.
+
+**A caveat on how these three rows were collected.** steadyq and pg-boss ran in one invocation.
+river ran in a separate one about three hours later, on the same box with the same pinned image and
+a fresh database, because the first invocation wedged after pg-boss's phases and never reached
+river. So river's row has a weaker guarantee of comparable box state than the other two, and it
+turns out not to matter, for reasons in its own section below.
+
+The wedge is worth naming because it was partly my own doing. pg-boss's adapter handles SIGTERM by
+calling `boss.stop({ graceful: true })`, which under load outlives the ten second grace window, and
+the harness's escalation to SIGKILL goes to the `docker run` client rather than the container. That
+is the same defect as the kill-worker one, on the code path the first patch did not cover. Patching
+that path did not save the second run either: by then the Docker daemon on this box had stopped
+being able to reap those containers at all, with `docker kill` and `docker inspect` timing out
+against them while working fine for everything else. Both runs completed all four phases and wrote
+their samples before wedging on shutdown, so the data is whole even though neither run exited.
 
 ### steadyq degrades badly, then recovers completely
 
@@ -322,6 +348,54 @@ intervention, no manual vacuum and no lost work.
 So the property worth claiming is not immunity. It is that the damage is bounded by the length
 of the incident rather than persisting after it, and that a backlog of 150,000 jobs costs about
 a minute to clear.
+
+### pg-boss holds out more than twice as long
+
+This is the one comparison in the document that does not favour steadyq, so here it is in full.
+
+| into the held phase |   steadyq |   pg-boss |
+| ------------------- | --------: | --------: |
+| start               |     796/s |     727/s |
+| 4 min               |     800/s |     744/s |
+| **6 min**           | **669/s** |     740/s |
+| 8 min               |     511/s |     727/s |
+| **13 min**          |     384/s | **269/s** |
+| 14 min              |     384/s |     269/s |
+
+steadyq gives way at six minutes. pg-boss holds its baseline for thirteen of the fifteen and then
+falls further in the last two, to 269/s.
+
+Recovery goes the other way. steadyq is at depth zero with an 18 ms pickup p99 sixty five seconds
+after release, and its table walks back down from 487 MB to 106 MB. pg-boss recovers its
+throughput, drains at 1,027/s and settles at 717/s, but its live set never comes down at all: it
+goes on climbing through the recovery phase to 1,449,179 rows, and its table plateaus at 1,011 MB
+and stays there.
+
+So the two systems fail in opposite directions on this cell. steadyq degrades sooner and comes
+back completely. pg-boss absorbs the pressure for longer and does not give the space back inside
+the window measured.
+
+Why pg-boss lasts longer is not established here. One plausible reason is that its live set is
+already in the hundreds of thousands before the phase starts, so a bloating table is closer to its
+normal condition, and another is that a 500 ms poll interval means it issues far fewer claim
+queries than a loop with a 5 ms idle sleep, so it touches the degrading structure less often.
+Neither has been tested and both are guesses.
+
+### river's row cannot be read as a held-transaction result
+
+river was offered 800 jobs/s and completes 634/s in every phase of every cell, which means it
+entered this cell's baseline already falling behind, and left the baseline phase with 99,005 jobs
+of backlog before any transaction was held. Under the held transaction it drops further, 634 to
+314 to 160/s, and by the end of the run its live set is 1,565,513 rows in a 913 MB table with a
+pickup p99 of ten minutes.
+
+None of that separates "degraded by the pinned horizon" from "was already collapsing under an
+offered load above its capacity". The cell measures a saturated system getting worse, and there is
+no honest way to compare that against two systems that entered the phase at depth zero.
+
+Measuring river on this properly means offering it something under its capacity, around 500/s, and
+that run has not been done. Its numbers are here for completeness and should not be put in a table
+next to the other two.
 
 ### An earlier experiment in this document got this wrong
 
@@ -544,11 +618,14 @@ not only a design decision about table shape.
 
 ## What is missing
 
-**The four sustained-pressure scenarios, at their real durations.** Upstream runs them for 130
-to 370 minutes per system, which is fourteen hours for one system and beyond what one sitting
-allows for three. The cell that matters most for this project's thesis, a held transaction
-pinning the MVCC horizon under load, is worth its own run and has not had one at a duration
-worth quoting.
+**The pressure scenarios at their real durations.** Upstream runs them for 130 to 370 minutes per
+system, which is fourteen hours for one system and beyond what one sitting allows for three. The
+held-transaction cell here is fifteen minutes rather than sixty, and `sustained_high_load`,
+`active_readers` and the full `long_horizon` were not run at all.
+
+**river measured below its capacity.** Its row in the held-transaction cell is uninterpretable
+because it was offered more than it can do, so it entered the phase already collapsing. Re-running
+it at around 500 jobs/s would produce a comparable row and has not been done.
 
 **pgmq.** The closest system to steadyq in contract, excluded because the extension needs its
 own Postgres image and a separate run means a separate box-state. That is the first gap to
