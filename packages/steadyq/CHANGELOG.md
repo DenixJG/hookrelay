@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2
+
+Documentation only. No change to the code, and no reason to upgrade unless you want the
+README that ships with it.
+
+What that README now says, which it did not before: having no reaper process is one of the
+design points here, and the bill for it is that a job held by a worker that dies stays
+invisible until its lease expires, however many workers sit idle waiting. Running the
+long-horizon benchmark harness with every active connection terminated twice a second put a
+number on it, pickup p99 in the phase after the terminations came out at exactly the leaseMs
+in use across three separate runs, with throughput unaffected. A tail latency cost rather
+than a throughput one, which is the distinction anyone choosing a lease duration needs.
+
+First release published from CI through npm trusted publishing, so there is no long lived
+token behind it and it carries provenance.
+
 ## 0.1.1
 
 Fixes a defect in 0.1.0 that hit the first TypeScript consumer.
