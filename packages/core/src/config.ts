@@ -15,6 +15,20 @@ export interface Config {
   deliveryTimeoutMs: number;
   maxEventBytes: number;
   metricsPort: number;
+  /**
+   * Retention windows, in days for the two partitioned tables and hours for the idempotency
+   * records. The idempotency one is not free to choose: the design publishes 24 hours because
+   * the IETF draft asks implementations to state a window, so moving it means moving the
+   * documentation with it.
+   */
+  historyRetentionDays: number;
+  attemptRetentionDays: number;
+  idempotencyRetentionHours: number;
+  /**
+   * How often the retention process comes round. Zero means run once and exit, which is what
+   * a cron or a Kubernetes CronJob wants.
+   */
+  retentionIntervalMs: number;
 }
 
 function requireString(env: NodeJS.ProcessEnv, name: string): string {
@@ -61,5 +75,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     deliveryTimeoutMs: optionalInteger(env, 'DELIVERY_TIMEOUT_MS', 10_000, 1, 600_000),
     maxEventBytes: optionalInteger(env, 'MAX_EVENT_BYTES', 262_144, 1, 10_485_760),
     metricsPort: optionalInteger(env, 'METRICS_PORT', 9464, 1, 65_535),
+    historyRetentionDays: optionalInteger(env, 'HISTORY_RETENTION_DAYS', 30, 1, 3650),
+    attemptRetentionDays: optionalInteger(env, 'ATTEMPT_RETENTION_DAYS', 30, 1, 3650),
+    idempotencyRetentionHours: optionalInteger(env, 'IDEMPOTENCY_RETENTION_HOURS', 24, 1, 8760),
+    retentionIntervalMs: optionalInteger(env, 'RETENTION_INTERVAL_MS', 3_600_000, 0, 86_400_000),
   };
 }

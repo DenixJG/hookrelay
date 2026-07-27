@@ -84,6 +84,7 @@ there is no point retrying.
 | `apps/e2e`           | The round trip, and the dead letter path an operator actually walks.                                            |
 | `apps/bench`         | The reclamation check, run on demand rather than on every push.                                                 |
 | `apps/bench-adapter` | The steadyq adapter for a third party benchmark harness.                                                        |
+| `apps/retention`     | Drops old partitions and purges expired idempotency keys. Its own process on purpose.                           |
 
 ## What has been measured
 
@@ -101,7 +102,7 @@ The third row is the documented failure mode, reproduced on purpose as a control
 only ever passes is not evidence, and the only reason this queue does not live in that state is
 the second of the two rules above.
 
-**Tests.** 324 tests across eight packages against real PostgreSQL through Testcontainers, on a
+**Tests.** 335 tests across nine packages against real PostgreSQL through Testcontainers, on a
 matrix of Node 22 and 24 by Postgres 15, 16 and 17. Every timestamp comes from an injected
 clock, in JavaScript and in SQL, so there is not one `sleep` in the suite.
 
