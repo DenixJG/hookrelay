@@ -69,10 +69,38 @@ describe('the metrics endpoint', () => {
       schema: db.schema,
       now: () => now,
     });
+
+    // Without this the first scrape races the exporter's HTTP server coming up, and on a loaded
+    // runner it loses. That is how all seven of these failed in CI.
+    await handle.ready;
   });
 
   afterAll(async () => {
     await handle.shutdown();
+  });
+
+  it('resolves ready only once a scrape works', async () => {
+    // beforeAll already awaited it. The point here is that awaiting it is sufficient: no sleep,
+    // no retry, one fetch.
+    const response = await fetch(`http://127.0.0.1:${String(port)}/metrics`);
+    expect(response.status).toBe(200);
+  });
+
+  it('rejects ready when the port is already taken', async () => {
+    // The deterministic half of the same problem. A second exporter on a busy port used to leave
+    // the caller with no way to find out, since the constructor returns either way.
+    const clash = startMetrics({
+      pool: db.pool,
+      queue: createQueue({ pool: db.pool, schema: db.schema, now: () => now }),
+      queueName: 'deliveries',
+      serviceName: 'hookrelay-clash',
+      port,
+      schema: db.schema,
+      now: () => now,
+    });
+
+    await expect(clash.ready).rejects.toThrow();
+    await clash.shutdown();
   });
 
   async function scrape(): Promise<string> {
