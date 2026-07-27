@@ -1,5 +1,12 @@
 # steadyq
 
+> **Experimental, `0.x`, not recommended for production.**
+>
+> The interface can change without a deprecation path while the major stays at zero. It is
+> tested, and being tested is not the same as being proven: it has run on one developer machine
+> and in CI, never under a real workload for a sustained period. Any performance figure you find
+> attached to this package is a provisional working note rather than a published measurement.
+
 A durable job queue on PostgreSQL, built so the hot table stays small.
 
 Most Postgres queues do not die from lack of throughput. They die from dead tuples piling
