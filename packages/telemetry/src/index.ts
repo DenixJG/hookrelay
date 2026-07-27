@@ -27,6 +27,15 @@ export interface MetricsOptions {
 }
 
 export interface MetricsHandle {
+  /**
+   * Resolves once the scrape endpoint is actually accepting connections.
+   *
+   * The exporter starts its HTTP server asynchronously, so a caller that returns as soon as
+   * startMetrics does can be told it is up while a scrape would still get ECONNREFUSED. That
+   * cost a CI failure: seven tests fetched the endpoint immediately and all seven got
+   * connection refused on a loaded runner.
+   */
+  ready: Promise<void>;
   shutdown: () => Promise<void>;
 }
 
@@ -38,15 +47,33 @@ export interface MetricsHandle {
  * these read functions exactly: nothing has to be accumulated in the process, so a
  * restart does not reset anything and every replica reports the same figure.
  *
- * Synchronous: the exporter begins listening inside its constructor, so there is
- * nothing to await here.
+ * Returns without blocking, and hands back a `ready` promise for anyone who needs to know
+ * when the endpoint can actually be scraped.
  */
 export function startMetrics(opts: MetricsOptions): MetricsHandle {
   const windowMs = opts.windowMs ?? 60 * 60 * 1000;
   const clock = opts.now ?? ((): Date => new Date());
   const jobsTable = opts.jobsTable ?? 'steadyq_jobs';
 
-  const exporter = new PrometheusExporter({ port: opts.port, preventServerStart: false });
+  // The exporter takes a callback for when its server is listening, or has failed to. Wrapping
+  // it in a promise is the difference between "the call returned" and "a scrape would work".
+  let settle: (error?: Error) => void = () => undefined;
+  const ready = new Promise<void>((resolve, reject) => {
+    settle = (error) => {
+      if (error === undefined) {
+        resolve();
+      } else {
+        reject(error);
+      }
+    };
+  });
+
+  const exporter = new PrometheusExporter(
+    { port: opts.port, preventServerStart: false },
+    (error) => {
+      settle(error instanceof Error ? error : undefined);
+    },
+  );
   const provider = new MeterProvider({
     resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: opts.serviceName }),
     readers: [exporter],
@@ -146,6 +173,7 @@ export function startMetrics(opts: MetricsOptions): MetricsHandle {
   );
 
   return {
+    ready,
     shutdown: async () => {
       await provider.shutdown();
     },

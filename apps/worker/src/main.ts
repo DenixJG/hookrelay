@@ -74,6 +74,10 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   });
 }
 
+// Same reason as the api: do not start claiming before the endpoint that reports on the claiming
+// can be scraped.
+await metrics.ready;
+
 await runLoop(
   {
     tick: () => runOnce(deps, { limit: BATCH, leaseMs: LEASE_MS, workerId }),
