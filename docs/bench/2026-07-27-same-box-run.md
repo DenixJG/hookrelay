@@ -153,16 +153,17 @@ than burying it.
 
 ### Killing the worker and restarting it (`chaos_crash_recovery`)
 
-|                        | baseline | during the kill | after restart | recovery |
-| ---------------------- | -------: | --------------: | ------------: | -------: |
-| **steadyq** done/s     |      800 |       no worker |           799 |      800 |
-| **steadyq** pickup p99 |    17 ms |             n/a |         31 ms |    46 ms |
-| **steadyq** depth      |        0 |             n/a |             0 |        0 |
-| **pg-boss** done/s     |      703 |       no worker |           687 |      700 |
-| **pg-boss** pickup p99 |   486 ms |             n/a |        490 ms |   460 ms |
-| **river** done/s       |      634 |       no worker |           634 |      634 |
-| **river** pickup p99   |   12.9 s |             n/a |        84.1 s |   37.9 s |
-| **river** depth        |   10,396 |             n/a |        20,737 |   30,364 |
+|                         | baseline | during the kill | after restart | recovery |
+| ----------------------- | -------: | --------------: | ------------: | -------: |
+| **steadyq** done/s      |      800 |       no worker |           799 |      800 |
+| **steadyq** pickup p99  |    17 ms |             n/a |         31 ms |    46 ms |
+| **steadyq** depth       |        0 |             n/a |             0 |        0 |
+| **pg-boss** done/s      |      703 |       no worker |           687 |      700 |
+| **pg-boss** pickup p99  |   486 ms |             n/a |        490 ms |   460 ms |
+| **pg-boss** live tuples |   41,092 |          62,538 |        33,377 |   62,246 |
+| **river** done/s        |      634 |       no worker |           634 |      634 |
+| **river** pickup p99    |   12.9 s |             n/a |        84.1 s |   37.9 s |
+| **river** depth         |   10,396 |             n/a |        20,737 |   30,364 |
 
 ### Stopping Postgres for half a phase (`chaos_postgres_restart`)
 
@@ -192,6 +193,7 @@ harness bug, reported upstream, not a gap in the systems.
 | **steadyq** live tuples |      306 |                   244 |      234 |
 | **pg-boss** done/s      |      695 |                   686 |      689 |
 | **pg-boss** pickup p99  |   484 ms |                490 ms |   490 ms |
+| **pg-boss** live tuples |   41,922 |                74,467 |   40,240 |
 | **river** done/s        |      634 |                   634 |      634 |
 | **river** live tuples   |   50,048 |               118,791 |  188,376 |
 
@@ -209,6 +211,7 @@ is dozens of killed connections a second, not two.
 | **steadyq** live tuples      |      230 |              521 |           n/a |
 | **pg-boss** done/s           |      703 |              748 |           710 |
 | **pg-boss** pickup p99       |   484 ms |           350 ms |        332 ms |
+| **pg-boss** live tuples      |   40,456 |           83,840 |       126,542 |
 | **pg-boss** peak dead tuples |   61,994 |          139,723 |       167,977 |
 | **river** done/s             |      634 |              630 |           634 |
 | **river** pickup p99         |   12.9 s |           25.6 s |        37.9 s |
@@ -230,11 +233,54 @@ system's run. Same harness bug as the restart cell, third appearance.
 | **steadyq** live tuples |      250 |               236 |      175 |
 | **pg-boss** done/s      |      697 |               707 |      717 |
 | **pg-boss** pickup p99  |   482 ms |            431 ms |   297 ms |
+| **pg-boss** live tuples |   41,406 |            83,408 |  126,086 |
 | **river** done/s        |      634 |               634 |      634 |
 | **river** live tuples   |   49,898 |            97,198 |  145,451 |
 
 Three hundred idle connections is not a load, it is a seat count, and all three systems have
 their own pool well inside what the harness's `max_connections = 400` leaves. Nothing moves.
+
+## The live set, which is the whole bet
+
+The claim this project makes is that finished jobs leave the hot table, so the working set does
+not track how much work has gone through. Across the cells above, live tuples in each system's
+job table:
+
+|              | steadyq | pg-boss |   river |
+| ------------ | ------: | ------: | ------: |
+| lowest seen  |      76 |  33,377 |  49,600 |
+| highest seen |     521 | 146,085 | 210,373 |
+
+Comparing those directly would be a bit cheap, since a system that keeps completed jobs on
+purpose is going to hold more rows. The arithmetic is what makes it a finding rather than a
+restatement of the design. Take the rate the live set grows and divide by the rate jobs
+complete, over the pool exhaustion cell where nothing else was happening:
+
+|         | live set, start to end      |       growth | completions |    ratio |
+| ------- | --------------------------- | -----------: | ----------: | -------: |
+| steadyq | 154 to 215 over 210 s       |   0.3 rows/s |       802/s | **0.00** |
+| pg-boss | 1,379 to 145,798 over 205 s | 704.5 rows/s |       688/s | **1.02** |
+| river   | 3,240 to 167,698 over 205 s | 802.2 rows/s |       633/s | **1.27** |
+
+A ratio of 1.02 says every completed job stays as a live row. steadyq's 0.00 says none of them
+do. river's 1.27 is 1.00 of retained completions plus 0.27 of the backlog it cannot keep up
+with, and 633 + 167 comes to the 800 it was offered, which is a pleasing way for the arithmetic
+to close.
+
+That is the design difference measured rather than asserted, and it needed no reading of anyone's
+documentation to establish.
+
+**What it does not say.** Both pg-boss and river clean up on a schedule, and the honest reading
+is about _when_ cleanup happens rather than _whether_. pg-boss's numbers show its maintenance
+firing inside these cells: in the repeated-kills cell its live set goes 41,922 up to 74,467 and
+back down to 40,240, so it oscillates between a floor and a peak rather than growing forever.
+river's grew monotonically to 210,373 across every cell without a cleanup landing in the window.
+
+So the consequence, stated carefully: steadyq's working set does not depend on a retention job
+having run recently, and the other two systems' peak working set is set by their cleanup
+interval. Whether that matters to you depends on whether you would rather pay a small cost per
+job or a large one occasionally, and on whether anything in your system cares how big that
+table gets between cleanups. This document has no opinion on that. It only says which is which.
 
 ## Two things about river, so its column is not misread
 
