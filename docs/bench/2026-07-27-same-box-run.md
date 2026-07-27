@@ -417,12 +417,28 @@ is the harness default, it delivered 800, and a separate probe drained a standin
 
 ## Reproducing this
 
+`harness-6226cc2.patch` in this directory is every local change to the harness, against the
+exact commit these numbers came from. It has been checked to apply cleanly to a fresh clone at
+that commit rather than assumed to.
+
 ```bash
-git clone https://github.com/hardbyte/postgresql-job-queue-benchmarking
-# apply the three fixes above, then register the adapter as apps/bench-adapter/README.md
-# describes, then:
+git clone https://github.com/hardbyte/postgresql-job-queue-benchmarking harness
+cd harness
+git checkout 6226cc22102f1ebb61e4eaaa647b2f086059bc8c
+git apply /path/to/hookrelay/docs/bench/harness-6226cc2.patch
+
+# The adapter itself is not in the patch. Copy apps/bench-adapter into steadyq-bench/ as its
+# README describes, generate a lockfile, and build the image.
+uv sync --frozen
 uv run bench run --scenario chaos_crash_recovery --systems steadyq,pgboss,river
 ```
+
+The patch is not only the three fixes. It also carries the four registration touchpoints and
+the harness README rows, because a patch that leaves the adapter unregistered does not
+reproduce anything. The fixes are in `bench_harness/replica_pool.py` (the hard kill reaching
+the container), `bench_harness/adapters.py` (the container name it needs to do that) and
+`docker-compose.yml` (the healthcheck forcing TCP, and a larger retry budget for a first start
+that has to create a dozen databases).
 
 The adapter in the harness tree pins `steadyq` to the published release rather than to this
 workspace, so a run resolves the same code from npm that anyone else would get.
