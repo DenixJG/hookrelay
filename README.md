@@ -101,7 +101,7 @@ The third row is the documented failure mode, reproduced on purpose as a control
 only ever passes is not evidence, and the only reason this queue does not live in that state is
 the second of the two rules above.
 
-**Tests.** 313 tests across eight packages against real PostgreSQL through Testcontainers, on a
+**Tests.** 316 tests across eight packages against real PostgreSQL through Testcontainers, on a
 matrix of Node 22 and 24 by Postgres 15, 16 and 17. Every timestamp comes from an injected
 clock, in JavaScript and in SQL, so there is not one `sleep` in the suite.
 

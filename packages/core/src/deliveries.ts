@@ -86,6 +86,8 @@ function startOfUtcDay(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export function attemptPartitionNameFor(date: Date): string {
   const day = startOfUtcDay(date).toISOString().slice(0, 10).replace(/-/g, '_');
   return `hookrelay_delivery_attempts_${day}`;
@@ -95,14 +97,31 @@ export function attemptPartitionNameFor(date: Date): string {
  * Created on demand, like the queue history, so nothing has to be scheduled
  * alongside this service.
  */
-export async function ensureAttemptPartition(db: Queryable, date: Date): Promise<void> {
-  const from = startOfUtcDay(date);
-  const to = new Date(from.getTime() + 24 * 60 * 60 * 1000);
+async function createAttemptPartition(db: Queryable, day: Date): Promise<void> {
+  const from = startOfUtcDay(day);
+  const to = new Date(from.getTime() + DAY_MS);
   await db.query(
     `CREATE TABLE IF NOT EXISTS ${attemptPartitionNameFor(from)}
        PARTITION OF hookrelay_delivery_attempts
        FOR VALUES FROM ('${from.toISOString()}') TO ('${to.toISOString()}')`,
   );
+}
+
+/**
+ * Creates the partition for this day and the next one.
+ *
+ * The next one is not lookahead for its own sake. A caller does this once before a batch, and the
+ * timestamp it eventually writes is read after each delivery comes back, so a batch that starts
+ * before midnight writes rows dated after it. That insert used to hit a partition nobody had
+ * created, which aborted the whole confirmation transaction: the delivery had already gone out, the
+ * ack never landed, the lease expired, and the receiver got it a second time. Once a night.
+ *
+ * Covering tomorrow costs one extra statement per batch and removes the boundary entirely, however
+ * long the batch runs.
+ */
+export async function ensureAttemptPartition(db: Queryable, date: Date): Promise<void> {
+  await createAttemptPartition(db, date);
+  await createAttemptPartition(db, new Date(startOfUtcDay(date).getTime() + DAY_MS));
 }
 
 export interface AttemptInput {
