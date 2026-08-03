@@ -62,6 +62,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
         env:
+          # Two names for one thing, because steadyq must not know the word hookrelay, and
+          # both have to be set here. Until this line existed only STEADYQ_POSTGRES_IMAGE
+          # was, so every package other than steadyq fell back to its default of
+          # postgres:17-alpine and the matrix tested one version three times over.
+          HOOKRELAY_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}
           STEADYQ_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}
 
   bench:
